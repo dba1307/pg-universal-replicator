@@ -39,14 +39,10 @@ def get_primary_key_columns(conn, schema: str, table: str):
         return [row[0] for row in cur.fetchall()]
 
 
-def compute_table_stats(conn, schema: str, table: str, pg_version: int, sample_limit: int = None):
+def compute_table_stats(conn, schema: str, table: str, sample_limit: int = None):
     """Computes exact row count and order-independent row-level checksum."""
     tbl_ident = sql.Identifier(schema, table)
-
-    if pg_version >= 110000:
-        hash_expr = sql.SQL("COALESCE(bit_xor(hashtextextended(t::text, 0)), 0)")
-    else:
-        hash_expr = sql.SQL("COALESCE(SUM(('x' || substr(md5(t::text), 1, 15))::bit(60)::bigint), 0)")
+    hash_expr = sql.SQL("COALESCE(SUM(('x' || substr(md5(t::text), 1, 15))::bit(60)::bigint), 0)")
 
     with conn.cursor() as cur:
         if sample_limit:
@@ -74,8 +70,6 @@ def verify_data_parity(
     src_conn,
     tgt_conn,
     tables: list,
-    src_version: int,
-    tgt_version: int,
     large_table_sample_rows: int = None,
     size_threshold: int = 500 * 1024**3,
 ):
@@ -99,8 +93,8 @@ def verify_data_parity(
         started = time.monotonic()
 
         try:
-            src_count, src_hash = compute_table_stats(src_conn, schema, table, src_version, sample_limit=sample)
-            tgt_count, tgt_hash = compute_table_stats(tgt_conn, schema, table, tgt_version, sample_limit=sample)
+            src_count, src_hash = compute_table_stats(src_conn, schema, table, sample_limit=sample)
+            tgt_count, tgt_hash = compute_table_stats(tgt_conn, schema, table, sample_limit=sample)
         except (psycopg.Error, RuntimeError) as exc:
             msg = f"[ERROR] {fqn}: could not compute parity: {exc}"
             print(msg)
