@@ -1,0 +1,181 @@
+name: Universal PG Logical Replication & Upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation_mode:
+        description: 'Operation Mode (cutover and rollback are strictly manual)'
+        required: true
+        type: choice
+        options:
+          - precheck
+          - setup-replication
+          - postcheck
+          - verify-parity
+          - upgrade-cutover
+          - rollback
+      seeding_method:
+        description: 'Data Seeding Method (used in setup-replication)'
+        required: true
+        type: choice
+        options:
+          - logical-copy
+          - pgbackrest-pitr
+          - cloud-snapshot-clone
+      seed_phase:
+        description: 'Physical seeding only: prepare (create slots) or attach (create subscriptions)'
+        required: false
+        type: choice
+        default: 'none'
+        options:
+          - none
+          - prepare
+          - attach
+      origin_lsn:
+        description: 'Physical seeding attach phase: LSN the restored target is consistent with'
+        required: false
+        type: string
+      runner_network:
+        description: 'Execution Runner Environment'
+        required: true
+        type: choice
+        options:
+          - cloud-public
+          - private-vpc-self-hosted
+      sync_schema:
+        description: 'Sync schema via pg_dump before logical copy?'
+        type: boolean
+        default: true
+      lock_source_on_cutover:
+        description: 'Set Source DB read-only and terminate client sessions during upgrade-cutover?'
+        type: boolean
+        default: true
+      threshold_gb:
+        description: 'Tables at/above this size get a dedicated publication+subscription'
+        required: false
+        type: string
+        default: '500'
+      pgbackrest_stanza:
+        description: 'pgBackRest stanza name (if pgbackrest-pitr)'
+        required: false
+        type: string
+        default: 'main'
+
+permissions:
+  contents: read
+
+# Never run two migration operations against the same databases at once, and never cancel one midway.
+concurrency:
+  group: pg-replication-orchestrator
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: '1'
+  # User-controlled inputs are passed through env and quoted in the shell (no ${{ }} inside scripts).
+  IN_MODE: ${{ inputs.operation_mode }}
+  IN_SEEDING: ${{ inputs.seeding_method }}
+  IN_PHASE: ${{ inputs.seed_phase }}
+  IN_ORIGIN_LSN: ${{ inputs.origin_lsn }}
+  IN_SYNC_SCHEMA: ${{ inputs.sync_schema }}
+  IN_LOCK: ${{ inputs.lock_source_on_cutover }}
+  IN_THRESHOLD: ${{ inputs.threshold_gb }}
+  IN_STANZA: ${{ inputs.pgbackrest_stanza }}
+
+jobs:
+  preflight-validation:
+    name: Stage 1 - Pre-Flight & Safety Guardrail Checks
+    # Rollback / postcheck / parity / cutover must never be blocked by pre-flight guardrails
+    # (which can legitimately fail while replication objects exist).
+    if: inputs.operation_mode == 'precheck' || inputs.operation_mode == 'setup-replication'
+    runs-on: ${{ inputs.runner_network == 'private-vpc-self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PostgreSQL 17 client & Python dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          make install
+      - name: Run Pre-Checks
+        env:
+          SOURCE_DB_URI: ${{ secrets.SOURCE_DB_URI }}
+          TARGET_DB_URI: ${{ secrets.TARGET_DB_URI }}
+        run: make precheck SEEDING="$IN_SEEDING" STANZA="$IN_STANZA" THRESHOLD_GB="$IN_THRESHOLD"
+      - name: Notify Pre-Check & Approval Status
+        if: always()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$JOB_STATUS" == "success" ]; then
+            if [ "$IN_MODE" != "precheck" ]; then
+              python3 src/notifier.py --status warning --title "Approval Required: PG $IN_MODE" \
+                --message "Pre-flight safety checks passed. Approve execution in GitHub Actions: $RUN_URL"
+            else
+              python3 src/notifier.py --status success --title "PG Pre-Flight Checks Passed" \
+                --message "Database audit succeeded: $RUN_URL"
+            fi
+          else
+            python3 src/notifier.py --status failure --title "PG Pre-Flight Checks Failed" \
+              --message "Pipeline halted due to safety or schema check failure: $RUN_URL"
+          fi
+
+  execute-pipeline:
+    name: Stage 2 - Execute
+    needs: preflight-validation
+    # Run when pre-flight passed, or was intentionally skipped for this mode.
+    if: >-
+      ${{ always() && inputs.operation_mode != 'precheck' &&
+          (needs.preflight-validation.result == 'success' || needs.preflight-validation.result == 'skipped') }}
+    runs-on: ${{ inputs.runner_network == 'private-vpc-self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
+    environment: production-database   # configure required reviewers on this environment
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PostgreSQL 17 client & Python dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          make install
+      - name: Run Selected Mode
+        env:
+          SOURCE_DB_URI: ${{ secrets.SOURCE_DB_URI }}
+          TARGET_DB_URI: ${{ secrets.TARGET_DB_URI }}
+          SUBSCRIPTION_SOURCE_URI: ${{ secrets.SUBSCRIPTION_SOURCE_URI }}
+        run: |
+          set -euo pipefail
+          ARGS=(--mode "$IN_MODE" --seeding "$IN_SEEDING" --pgbackrest-stanza "$IN_STANZA" --threshold-gb "$IN_THRESHOLD")
+          if [ "$IN_SYNC_SCHEMA" == "true" ]; then ARGS+=(--sync-schema); fi
+          if [ "$IN_PHASE" != "none" ] && [ -n "$IN_PHASE" ]; then ARGS+=(--seed-phase "$IN_PHASE"); fi
+          if [ -n "$IN_ORIGIN_LSN" ]; then ARGS+=(--origin-lsn "$IN_ORIGIN_LSN"); fi
+          if [ "$IN_MODE" == "upgrade-cutover" ]; then
+            ARGS+=(--confirm)
+            if [ "$IN_LOCK" == "true" ]; then ARGS+=(--lock-source); else ARGS+=(--allow-unlocked-cutover); fi
+          fi
+          if [ "$IN_MODE" == "rollback" ]; then ARGS+=(--confirm); fi
+          python3 src/main.py "${ARGS[@]}"
+      - name: Notify Execution Status
+        if: always()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$JOB_STATUS" == "success" ]; then
+            python3 src/notifier.py --status success --title "PG Action Succeeded: $IN_MODE" \
+              --message "Completed successfully. Run: $RUN_URL"
+          else
+            python3 src/notifier.py --status failure --title "PG Action Failed: $IN_MODE" \
+              --message "Action failed. Review logs or run rollback mode: $RUN_URL"
+          fi

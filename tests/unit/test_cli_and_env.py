@@ -1,0 +1,124 @@
+import unittest
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
+
+
+try:
+    import psycopg  # noqa: F401
+    HAVE_PSYCOPG = True
+except ImportError:  # pragma: no cover
+    HAVE_PSYCOPG = False
+
+
+@unittest.skipUnless(HAVE_PSYCOPG, "psycopg not installed")
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        self._saved = {k: os.environ.pop(k, None) for k in ("SOURCE_DB_URI", "TARGET_DB_URI")}
+
+    def tearDown(self):
+        import os
+        for k, v in self._saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+    def test_destructive_modes_need_flags_before_any_connection(self):
+        import os
+        import main
+        os.environ["SOURCE_DB_URI"] = "postgresql://u:p@localhost:1/x"
+        os.environ["TARGET_DB_URI"] = "postgresql://u:p@localhost:1/y"
+        # Fails fast on argument validation, before any connection attempt.
+        self.assertEqual(main.main(["--mode", "rollback"]), 1)
+        self.assertEqual(main.main(["--mode", "setup-replication", "--seeding", "pgbackrest-pitr"]), 1)
+
+    def test_missing_env(self):
+        import main
+        self.assertEqual(main.main(["--mode", "precheck"]), 1)
+
+    def test_pg_env_hides_credentials_from_argv(self):
+        from schema_sync import pg_env
+        env = pg_env("postgresql://app:s3cret@db.example.com:6432/prod?sslmode=require")
+        self.assertEqual(env["PGHOST"], "db.example.com")
+        self.assertEqual(env["PGPORT"], "6432")
+        self.assertEqual(env["PGUSER"], "app")
+        self.assertEqual(env["PGPASSWORD"], "s3cret")
+        self.assertEqual(env["PGDATABASE"], "prod")
+        self.assertEqual(env["PGSSLMODE"], "require")
+
+
+@unittest.skipUnless(HAVE_PSYCOPG, "psycopg not installed")
+class CutoverOrderingTests(unittest.TestCase):
+    """Verifies the safety ordering of cutover() with every database call mocked out."""
+
+    def _args(self, **over):
+        import main
+        argv = ["--mode", "upgrade-cutover", "--confirm", "--lock-source"]
+        args = main.build_parser().parse_args(argv)
+        for k, v in over.items():
+            setattr(args, k, v)
+        return args
+
+    def _patched(self, **overrides):
+        from unittest import mock
+        import main
+        report = {
+            "standard_tables": [("public", "t", 1, False)], "large_tables": [],
+            "src_meta": {"version": 130000}, "tgt_meta": {"version": 170000}, "cross_os_warning": False,
+        }
+        names = ["lock_source_writes", "unlock_source_writes", "run_postchecks", "run_prechecks",
+                 "verify_data_parity", "sync_sequences", "teardown_upgrade_replication", "reindex_database"]
+        patches = {n: mock.patch.object(main, n) for n in names}
+        mocks = {n: p.start() for n, p in patches.items()}
+        self.addCleanup(lambda: [p.stop() for p in patches.values()])
+        mocks["run_prechecks"].return_value = report
+        for name, exc in overrides.items():
+            mocks[name].side_effect = exc
+        return mocks
+
+    def test_happy_path_order(self):
+        import main
+        from unittest import mock
+        m = self._patched()
+        order = []
+        for name in ("lock_source_writes", "run_postchecks", "verify_data_parity", "sync_sequences",
+                     "teardown_upgrade_replication"):
+            m[name].side_effect = (lambda n: lambda *a, **k: order.append(n))(name)
+        main.cutover(self._args(), mock.Mock(), mock.Mock(), 1)
+        self.assertEqual(order, ["lock_source_writes", "run_postchecks", "verify_data_parity",
+                                 "sync_sequences", "teardown_upgrade_replication"])
+        m["unlock_source_writes"].assert_not_called()
+        self.assertEqual(m["run_postchecks"].call_args.kwargs["max_allowed_lag_bytes"], 0)
+        self.assertTrue(m["sync_sequences"].call_args.kwargs["strict"])
+
+    def test_failure_before_teardown_unlocks_source(self):
+        import main
+        from unittest import mock
+        m = self._patched(verify_data_parity=RuntimeError("mismatch"))
+        with self.assertRaises(RuntimeError):
+            main.cutover(self._args(), mock.Mock(), mock.Mock(), 1)
+        m["unlock_source_writes"].assert_called_once()
+        m["teardown_upgrade_replication"].assert_not_called()
+
+    def test_failure_after_teardown_keeps_source_locked(self):
+        import main
+        from unittest import mock
+        m = self._patched(teardown_upgrade_replication=RuntimeError("boom"))
+        with self.assertRaises(RuntimeError):
+            main.cutover(self._args(), mock.Mock(), mock.Mock(), 1)
+        m["unlock_source_writes"].assert_not_called()
+
+    def test_refuses_without_confirm_or_lock(self):
+        import main
+        from unittest import mock
+        self._patched()
+        with self.assertRaises(RuntimeError):
+            main.cutover(self._args(confirm=False), mock.Mock(), mock.Mock(), 1)
+        with self.assertRaises(RuntimeError):
+            main.cutover(self._args(lock_source=False), mock.Mock(), mock.Mock(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

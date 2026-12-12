@@ -1,0 +1,62 @@
+# Universal PostgreSQL Logical Replication & Zero-Downtime Upgrade Orchestrator
+
+Automates logical replication from one PostgreSQL (10+) to another (same or newer major version) and a
+user-controlled cutover, for self-hosted and managed (RDS, Cloud SQL, Azure) servers.
+
+> **Status:** see [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md). The logical-copy path is the supported
+> one. The physical seeding paths (pgBackRest / cloud snapshot) are semi-manual and experimental.
+> Rehearse the whole procedure on a production-like copy before touching production.
+
+## What it does
+* **Pre-flight guardrails:** PG version, `wal_level=logical`, privileges, OS/arch and collation drift, primary keys,
+  replica identity, unlogged tables, large objects, long transactions, `max_replication_slots` / `max_wal_senders` /
+  target `max_logical_replication_workers` capacity (including table-sync workers), missing roles/extensions.
+* **Large-table isolation:** tables (partition trees summed) at or above `--threshold-gb` (default 500) get their own
+  publication, slot and subscription. Object names are hash-suffixed so they are valid slot names for any table name.
+* **Safe cutover:** locks the source (read-only **and** terminates existing sessions), waits for zero replication lag,
+  verifies exact row counts + row checksums, syncs sequences, then drops replication. If anything fails before
+  teardown the source is unlocked automatically and replication is left intact.
+* **Seeding:** `logical-copy` (default), or physical seeding via pgBackRest / cloud snapshot in two explicit phases.
+
+## Safety switches
+| Action | Required flag |
+|---|---|
+| `upgrade-cutover` | `--confirm` and (`--lock-source` or `--allow-unlocked-cutover`) |
+| `rollback` | `--confirm` |
+| `make cutover` / `make rollback` | `CONFIRM=yes` (cutover also `LOCK_FLAG="--lock-source"`) |
+
+## Workflow
+1. `make precheck` – audit source/target.
+2. `make replicate SYNC_FLAG="--sync-schema"` – create publications, subscriptions, initial copy.
+3. `make postcheck` – subscriptions ready, apply workers running, lag acceptable.
+4. Run `vacuumdb --analyze-in-stages` on the target (logical replication does not carry planner statistics).
+5. *(optional rehearsal)* `make verify-parity` – exact comparison; with live writes expect transient mismatches.
+6. Stop/drain the application, then `make cutover LOCK_FLAG="--lock-source" CONFIRM=yes`.
+7. Repoint the application. Full checklist: [RUNBOOK.md](RUNBOOK.md).
+
+### Physical seeding (experimental)
+```
+--mode setup-replication --seeding pgbackrest-pitr --seed-phase prepare     # creates slots, prints restore LSN + command
+# restore/clone the target at or after that LSN, start it (pg_upgrade it first if the major version must change)
+--mode setup-replication --seeding pgbackrest-pitr --seed-phase attach --origin-lsn <LSN>
+```
+
+## Configuration
+Environment variables (see `.env.example`): `SOURCE_DB_URI`, `TARGET_DB_URI`, `SUBSCRIPTION_SOURCE_URI`
+(how the *target server* reaches the source; defaults to `SOURCE_DB_URI`), `SLACK_WEBHOOK_URL`, `TEAMS_WEBHOOK_URL`.
+Use `sslmode=verify-full` in production URIs. Passwords are never put on command lines and are redacted in error output.
+
+## Development
+```bash
+pip install -r requirements-dev.txt
+make test        # unit tests, no database needed
+make lint
+make test-e2e    # Docker: PG13 -> PG17 end to end (needs docker + psql)
+make test-down
+```
+`docker build -t pg-replicator .` builds a runner image with a matching PG17 client.
+
+## Known limits
+Not replicated by logical replication: DDL, sequences (handled at cutover), large objects, unlogged tables,
+materialized view contents, roles/grants. Checksum parity depends on `row::text`, which can differ for
+`float` columns when a pre-12 source is compared with a 12+ target.

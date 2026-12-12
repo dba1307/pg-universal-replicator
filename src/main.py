@@ -1,0 +1,242 @@
+import argparse
+import os
+import sys
+import traceback
+from contextlib import ExitStack
+
+from checks import run_postchecks, run_prechecks
+from db import connect
+from replicator import (
+    assert_clean_state,
+    create_publications_and_slots,
+    create_subscriptions,
+    emergency_rollback,
+    find_orchestrator_objects,
+    lock_source_writes,
+    teardown_upgrade_replication,
+    unlock_source_writes,
+    verify_origin_lsn_not_behind_slots,
+)
+from schema_sync import reindex_database, sync_schema, sync_sequences
+from seeding.pgbackrest_seed import restore_command, validate_pgbackrest_compatibility
+from utils import max_lsn, redact, sub_for_pub
+from verify_parity import verify_data_parity
+
+MODES = ["precheck", "setup-replication", "postcheck", "verify-parity", "upgrade-cutover", "rollback"]
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description="Universal PostgreSQL Logical Replication & Upgrade Orchestrator")
+    p.add_argument("--mode", required=True, choices=MODES)
+    p.add_argument("--seeding", default="logical-copy", choices=["logical-copy", "pgbackrest-pitr", "cloud-snapshot-clone"])
+    p.add_argument("--seed-phase", choices=["prepare", "attach"],
+                   help="Physical seeding only. prepare: create publications+slots and print the LSN. "
+                        "attach: after the target was restored/cloned, create the subscriptions.")
+    p.add_argument("--origin-lsn", help="attach phase: LSN the restored/cloned target is consistent with")
+    p.add_argument("--sync-schema", action="store_true", help="logical-copy: pg_dump/psql the schema first")
+    p.add_argument("--keep-owner-acl", action="store_true", help="schema sync keeps owners/GRANTs (roles must exist)")
+    p.add_argument("--lock-source", action="store_true", help="cutover: make source read-only and terminate client sessions")
+    p.add_argument("--keep-sessions", action="store_true", help="with --lock-source: do not terminate existing sessions")
+    p.add_argument("--allow-unlocked-cutover", action="store_true",
+                   help="cutover without --lock-source (only if writes were stopped by other means)")
+    p.add_argument("--confirm", action="store_true", help="required for destructive modes (upgrade-cutover, rollback)")
+    p.add_argument("--reindex", action="store_true", help="cutover: REINDEX the target afterwards (blocking)")
+    p.add_argument("--pgbackrest-stanza", default="main")
+    p.add_argument("--target-pgdata", default="/var/lib/postgresql/data")
+    p.add_argument("--threshold-gb", type=float, default=500.0)
+    p.add_argument("--large-sample-rows", type=int, default=None, help="optional row sample cap for large-table checksums")
+    p.add_argument("--catchup-timeout", type=int, default=None,
+                   help="seconds to wait for replication to become healthy (default: 600 for cutover, 0 otherwise)")
+    p.add_argument("--debug", action="store_true", help="print tracebacks")
+    return p
+
+
+def require_env(name):
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"Environment variable {name} is required.")
+    return value
+
+
+def print_prechecks(report):
+    src, tgt = report["src_meta"], report["tgt_meta"]
+    print(f"[PASS] Source PG {src['version']} ({src['provider']} | {src['os_type']}/{src['arch']})")
+    if tgt:
+        print(f"[PASS] Target PG {tgt['version']} ({tgt['provider']} | {tgt['os_type']}/{tgt['arch']})")
+    print(
+        f"[INFO] Partitioned Tables: {report['has_partitions']} | "
+        f"Standard Tables: {len(report['standard_tables'])} | Large Tables: {len(report['large_tables'])}"
+    )
+
+
+def physical_prepare(args, src_conn, threshold_bytes):
+    report = run_prechecks(src_conn, None, seeding_method=args.seeding, size_threshold=threshold_bytes)
+    if args.seeding == "pgbackrest-pitr":
+        validate_pgbackrest_compatibility(src_conn, args.pgbackrest_stanza, args.target_pgdata)
+    assert_clean_state(src_conn)
+    slots = create_publications_and_slots(
+        src_conn, report["standard_tables"], report["large_tables"],
+        src_version=report["src_meta"]["version"], create_slots=True,
+    )
+    restore_lsn = max_lsn(slots.values())
+    print(f"\n[ACTION REQUIRED] Slots created. Seed the target from a backup/snapshot that is consistent at "
+          f"or after LSN {restore_lsn}.")
+    if args.seeding == "pgbackrest-pitr":
+        print("  Run on the TARGET host (PostgreSQL stopped), then start PostgreSQL and let it promote:")
+        print("  " + " ".join(restore_command(args.pgbackrest_stanza, restore_lsn, args.target_pgdata)))
+    else:
+        print("  Take the cloud snapshot / clone and record the exact LSN it is consistent with.")
+    print("  If the clone is a lower major version, pg_upgrade it before attaching.")
+    print(f"  Then run: --mode setup-replication --seeding {args.seeding} --seed-phase attach --origin-lsn <LSN>")
+    print(f"ORIGIN_LSN_MINIMUM={restore_lsn}")
+
+
+def physical_attach(args, src_conn, tgt_conn, sub_src_uri, threshold_bytes):
+    if not args.origin_lsn:
+        raise RuntimeError("--origin-lsn is required for --seed-phase attach.")
+    run_prechecks(src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False)
+    verify_origin_lsn_not_behind_slots(src_conn, args.origin_lsn)
+    objs = find_orchestrator_objects(src_conn, tgt_conn)
+    if not objs["publications"]:
+        raise RuntimeError("No orchestrator publications on source; run --seed-phase prepare first.")
+    if objs["subscriptions"]:
+        raise RuntimeError(f"Subscriptions already exist on target: {objs['subscriptions']}")
+    sub_names = [sub_for_pub(p) for p in objs["publications"]]
+    create_subscriptions(tgt_conn, sub_src_uri, sub_names, copy_data=False, origin_lsn=args.origin_lsn)
+
+
+def logical_setup(args, src_conn, tgt_conn, src_uri, tgt_uri, sub_src_uri, threshold_bytes):
+    report = run_prechecks(src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes)
+    assert_clean_state(src_conn, tgt_conn)
+    if args.sync_schema:
+        sync_schema(src_uri, tgt_uri, keep_owner_acl=args.keep_owner_acl)
+    try:
+        slots = create_publications_and_slots(
+            src_conn, report["standard_tables"], report["large_tables"],
+            src_version=report["src_meta"]["version"], create_slots=False,
+        )
+        create_subscriptions(tgt_conn, sub_src_uri, list(slots), copy_data=True)
+    except Exception:
+        print("[ERROR] Setup failed part-way. Inspect, then clean up with: --mode rollback --confirm", file=sys.stderr)
+        raise
+    sync_sequences(src_conn, tgt_conn, buffer=10000, strict=False)
+
+
+def cutover(args, src_conn, tgt_conn, threshold_bytes):
+    if not args.confirm:
+        raise RuntimeError("upgrade-cutover is destructive (drops replication). Re-run with --confirm.")
+    if not args.lock_source and not args.allow_unlocked_cutover:
+        raise RuntimeError(
+            "Refusing to cut over with a writable source: parity and sequence values cannot be trusted. "
+            "Use --lock-source (recommended) or --allow-unlocked-cutover if writes are already stopped."
+        )
+
+    timeout = args.catchup_timeout if args.catchup_timeout is not None else 600
+    locked = False
+    past_point_of_no_return = False
+    try:
+        if args.lock_source:
+            lock_source_writes(src_conn, terminate_sessions=not args.keep_sessions)
+            locked = True
+
+        # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
+        run_postchecks(src_conn, tgt_conn, max_allowed_lag_bytes=0, timeout_s=timeout)
+        report = run_prechecks(
+            src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False
+        )
+        verify_data_parity(
+            src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
+            src_version=report["src_meta"]["version"], tgt_version=report["tgt_meta"]["version"],
+            large_table_sample_rows=args.large_sample_rows, size_threshold=threshold_bytes,
+        )
+        sync_sequences(src_conn, tgt_conn, buffer=0, strict=True)
+
+        past_point_of_no_return = True
+        teardown_upgrade_replication(src_conn, tgt_conn)
+        physical = args.seeding != "logical-copy"
+        if args.reindex or (physical and report["cross_os_warning"]):
+            reindex_database(tgt_conn)
+        print("[COMPLETE] Cutover finished. Run ANALYZE if not done, then point the application at the Target DB.")
+    except Exception:
+        if locked and not past_point_of_no_return:
+            try:
+                unlock_source_writes(src_conn)
+                print("[INFO] Cutover aborted before teardown: source unlocked, replication left intact. Fix and retry.")
+            except Exception as unlock_exc:  # noqa: BLE001
+                print(f"[ERROR] Could not unlock source automatically: {unlock_exc}. Run --mode rollback --confirm.", file=sys.stderr)
+        elif past_point_of_no_return:
+            print("[ERROR] Failed AFTER teardown started. Source stays LOCKED on purpose; inspect before unlocking.", file=sys.stderr)
+        raise
+
+
+def run(args):
+    src_uri = require_env("SOURCE_DB_URI")
+    tgt_uri = os.environ.get("TARGET_DB_URI")
+    sub_src_uri = os.environ.get("SUBSCRIPTION_SOURCE_URI", src_uri)
+    threshold_bytes = int(args.threshold_gb * (1024**3))
+
+    physical = args.mode == "setup-replication" and args.seeding != "logical-copy"
+    if physical and not args.seed_phase:
+        raise RuntimeError(f"--seeding {args.seeding} requires --seed-phase prepare|attach.")
+    if args.mode == "rollback" and not args.confirm:
+        raise RuntimeError("rollback drops all replication objects. Re-run with --confirm.")
+    needs_target = args.mode in {"setup-replication", "postcheck", "verify-parity", "upgrade-cutover"}
+    if needs_target and not tgt_uri and not (physical and args.seed_phase == "prepare"):
+        raise RuntimeError(f"TARGET_DB_URI is required for {args.mode}.")
+
+    with ExitStack() as stack:
+        src_conn = stack.enter_context(connect(src_uri))
+        # In the physical 'prepare' phase the target is being rebuilt, so it is not connected.
+        tgt_conn = None
+        if tgt_uri and not (physical and args.seed_phase == "prepare"):
+            tgt_conn = stack.enter_context(connect(tgt_uri))
+
+        if args.mode == "rollback":
+            emergency_rollback(src_conn, tgt_conn)
+        elif args.mode == "precheck":
+            report = run_prechecks(src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes)
+            if args.seeding == "pgbackrest-pitr":
+                validate_pgbackrest_compatibility(src_conn, args.pgbackrest_stanza, args.target_pgdata)
+            print_prechecks(report)
+        elif args.mode == "setup-replication":
+            if args.seeding == "logical-copy":
+                logical_setup(args, src_conn, tgt_conn, src_uri, tgt_uri, sub_src_uri, threshold_bytes)
+            elif args.seed_phase == "prepare":
+                physical_prepare(args, src_conn, threshold_bytes)
+            else:
+                physical_attach(args, src_conn, tgt_conn, sub_src_uri, threshold_bytes)
+        elif args.mode == "postcheck":
+            run_postchecks(src_conn, tgt_conn, timeout_s=args.catchup_timeout or 0)
+        elif args.mode == "verify-parity":
+            print("[NOTE] Parity is exact; with live writes on the source expect transient mismatches. "
+                  "The authoritative check runs inside upgrade-cutover after the source is locked.")
+            run_postchecks(src_conn, tgt_conn, timeout_s=args.catchup_timeout or 0)
+            report = run_prechecks(src_conn, tgt_conn, seeding_method=args.seeding,
+                                   size_threshold=threshold_bytes, guardrails=False)
+            verify_data_parity(
+                src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
+                src_version=report["src_meta"]["version"], tgt_version=report["tgt_meta"]["version"],
+                large_table_sample_rows=args.large_sample_rows, size_threshold=threshold_bytes,
+            )
+        elif args.mode == "upgrade-cutover":
+            cutover(args, src_conn, tgt_conn, threshold_bytes)
+
+
+def main(argv=None):
+    sys.stdout.reconfigure(line_buffering=True)  # keep CI logs ordered and live
+    args = build_parser().parse_args(argv)
+    try:
+        run(args)
+        return 0
+    except KeyboardInterrupt:
+        print("[ABORTED] Interrupted by user.", file=sys.stderr)
+        return 130
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ERROR] {redact(str(exc))}", file=sys.stderr)
+        if args.debug:
+            traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
