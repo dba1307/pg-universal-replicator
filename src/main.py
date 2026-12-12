@@ -146,7 +146,6 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
         )
         verify_data_parity(
             src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
-            src_version=report["src_meta"]["version"], tgt_version=report["tgt_meta"]["version"],
             large_table_sample_rows=args.large_sample_rows, size_threshold=threshold_bytes,
         )
         sync_sequences(src_conn, tgt_conn, buffer=0, strict=True)
@@ -215,7 +214,6 @@ def run(args):
                                    size_threshold=threshold_bytes, guardrails=False)
             verify_data_parity(
                 src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
-                src_version=report["src_meta"]["version"], tgt_version=report["tgt_meta"]["version"],
                 large_table_sample_rows=args.large_sample_rows, size_threshold=threshold_bytes,
             )
         elif args.mode == "upgrade-cutover":
