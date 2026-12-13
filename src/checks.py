@@ -439,6 +439,13 @@ def collect_object_inventory(src_conn):
         "foreign_tables": [],
         "roles": [],
         "grants": [],
+        "indexes": [],
+        "constraints": [],
+        "triggers": [],
+        "functions": [],
+        "views": [],
+        "sequences": [],
+        "extensions": [],
     }
     with src_conn.cursor() as cur:
         cur.execute("SELECT oid::text FROM pg_largeobject_metadata ORDER BY oid;")
@@ -503,6 +510,94 @@ def collect_object_inventory(src_conn):
             }
             for schema, table, role, privilege, grantable in cur.fetchall()
         ]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname, i.relname
+            FROM pg_index x
+            JOIN pg_class c ON c.oid = x.indrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_class i ON i.oid = x.indexrelid
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+            ORDER BY n.nspname, c.relname, i.relname;
+            """
+        )
+        inventory["indexes"] = [f"{schema}.{table}.{index}" for schema, table, index in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname, con.conname, con.contype
+            FROM pg_constraint con
+            JOIN pg_class c ON c.oid = con.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+            ORDER BY n.nspname, c.relname, con.conname;
+            """
+        )
+        inventory["constraints"] = [
+            {"schema": schema, "table": table, "name": name, "type": kind}
+            for schema, table, name, kind in cur.fetchall()
+        ]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname, tg.tgname
+            FROM pg_trigger tg
+            JOIN pg_class c ON c.oid = tg.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE NOT tg.tgisinternal
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY n.nspname, c.relname, tg.tgname;
+            """
+        )
+        inventory["triggers"] = [f"{schema}.{table}.{trigger}" for schema, table, trigger in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT n.nspname, p.proname
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+            ORDER BY n.nspname, p.proname;
+            """
+        )
+        inventory["functions"] = [f"{schema}.{name}" for schema, name in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'v'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+            ORDER BY n.nspname, c.relname;
+            """
+        )
+        inventory["views"] = [f"{schema}.{name}" for schema, name in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT schemaname, sequencename
+            FROM pg_sequences
+            WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+            ORDER BY schemaname, sequencename;
+            """
+        )
+        inventory["sequences"] = [f"{schema}.{name}" for schema, name in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT extname
+            FROM pg_extension
+            WHERE extname != 'plpgsql'
+            ORDER BY extname;
+            """
+        )
+        inventory["extensions"] = [row[0] for row in cur.fetchall()]
     return inventory
 
 

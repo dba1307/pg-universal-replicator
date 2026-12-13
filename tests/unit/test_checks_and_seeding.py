@@ -37,6 +37,13 @@ class ObjectInventoryTests(unittest.TestCase):
             [("public", "scratch", "r", "u"), ("public", "orders_mv", "m", "p"), ("public", "remote", "f", "p")],
             [("app_reader",), ("app_writer",)],
             [("public", "users", "app_reader", "SELECT", True)],
+            [("public", "users", "users_pkey")],
+            [("public", "users", "users_pkey", "p")],
+            [("public", "users", "users_updated")],
+            [("public", "normalize_user",)],
+            [("public", "active_users",)],
+            [("public", "users_id_seq",)],
+            [("pgcrypto",)],
         ]
         connection = mock.MagicMock()
         connection.cursor.return_value = cursor
@@ -49,6 +56,13 @@ class ObjectInventoryTests(unittest.TestCase):
         self.assertEqual(inventory["foreign_tables"], ["public.remote"])
         self.assertEqual(inventory["roles"], ["app_reader", "app_writer"])
         self.assertEqual(inventory["grants"][0]["role"], "app_reader")
+        self.assertEqual(inventory["indexes"], ["public.users.users_pkey"])
+        self.assertEqual(inventory["constraints"][0]["name"], "users_pkey")
+        self.assertEqual(inventory["triggers"], ["public.users.users_updated"])
+        self.assertEqual(inventory["functions"], ["public.normalize_user"])
+        self.assertEqual(inventory["views"], ["public.active_users"])
+        self.assertEqual(inventory["sequences"], ["public.users_id_seq"])
+        self.assertEqual(inventory["extensions"], ["pgcrypto"])
 
 
 class SchemaDriftTests(unittest.TestCase):
