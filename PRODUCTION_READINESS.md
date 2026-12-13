@@ -2,9 +2,8 @@
 
 **Verdict (original upload): NOT production ready.** The first run of `setup-replication` or `upgrade-cutover`
 would have crashed, and several paths could cause data loss or duplicate IDs.
-**After the changes below:** the logical-copy path is much closer, but it has **not been run against a real
-database** (no Postgres, psycopg or network in the review environment). Treat it as *release-candidate pending
-a successful `make test-e2e` and a rehearsal on a production-sized copy*.
+**After the changes below:** the logical-copy path has passed unit tests and the PostgreSQL 13-to-17 Docker
+E2E migration test. It remains a *release candidate pending a rehearsal on a production-sized copy*.
 
 ## Blocking defects found and fixed
 | # | Defect | Effect | Fix |
@@ -34,12 +33,13 @@ a successful `make test-e2e` and a rehearsal on a production-sized copy*.
 Capacity guardrails (senders, slots incl. table-sync, target workers), replica-identity and large-object checks,
 collation/role/trigger warnings, clean-state check, `--confirm` gates, auto-unlock on pre-teardown failure,
 schema-sync safety (single transaction, refuses non-empty target), notifier that cannot fail a job, `ci.yml`,
-Dockerfile, `.env.example`, runbook, 19 unit tests (cutover ordering mocked).
+Dockerfile, `.env.example`, runbook, 26 unit tests (including cutover ordering and lock-failure coverage).
 
 ## Still required before production (not something code alone can fix)
-1. **Run `make test-e2e` and a full rehearsal.** None of the SQL paths were executed here.
+1. **Complete a full rehearsal on a production-sized copy.** The Docker E2E test covers PostgreSQL 13-to-17
+   logical replication and cutover, but does not replace production-volume testing.
 2. Verify pgBackRest (`--type=lsn`, JSON layout) and cloud helpers against real systems; the physical modes remain experimental.
 3. Roles/grants, DDL freeze, large objects, planner statistics and reverse-replication/rollback are operator tasks (see RUNBOOK).
-4. Structured logging/metrics and a dry-run mode are not implemented.
+4. Structured logging/metrics are not implemented; add them for production audit and monitoring.
 5. Choose a license and add `CODEOWNERS`/branch protection; configure required reviewers on the `production-database` environment.
 6. The cloud package pins in `requirements-cloud.txt` were not verified.
