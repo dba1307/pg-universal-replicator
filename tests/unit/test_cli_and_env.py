@@ -143,6 +143,40 @@ class CutoverOrderingTests(unittest.TestCase):
         self.assertIsNone(m["verify_data_parity"].call_args.kwargs["large_table_sample_rows"])
 
 
+class PartialSetupTests(unittest.TestCase):
+    def test_subscription_failure_runs_automatic_rollback(self):
+        import main
+        from unittest import mock
+
+        args = main.build_parser().parse_args([
+            "--mode", "setup-replication",
+        ])
+        report = {
+            "standard_tables": [("public", "users", 1, False)],
+            "large_tables": [],
+            "src_meta": {"version": 170000},
+        }
+
+        with mock.patch.object(main, "run_prechecks", return_value=report), \
+             mock.patch.object(main, "assert_clean_state"), \
+             mock.patch.object(main, "create_publications_and_slots", return_value={"sub_standard": None}), \
+             mock.patch.object(main, "create_subscriptions", side_effect=RuntimeError("subscription failed")), \
+             mock.patch.object(main, "sync_sequences"), \
+             mock.patch.object(main, "emergency_rollback") as rollback:
+            with self.assertRaisesRegex(RuntimeError, "subscription failed"):
+                main.logical_setup(
+                    args,
+                    mock.Mock(),
+                    mock.Mock(),
+                    "postgresql://source",
+                    "postgresql://target",
+                    "postgresql://subscription-source",
+                    500 * 1024**3,
+                )
+
+        rollback.assert_called_once()
+
+
 class DryRunTests(unittest.TestCase):
     def test_dry_run_requires_no_database_environment(self):
         import main
@@ -155,6 +189,21 @@ class DryRunTests(unittest.TestCase):
             main.main(["--mode", "upgrade-cutover", "--dry-run", "--confirm", "--lock-source"]),
             0,
         )
+
+    def test_dry_run_setup_requires_target_database(self):
+        import main
+        import os
+        saved = os.environ.pop("TARGET_DB_URI", None)
+        os.environ["SOURCE_DB_URI"] = "postgresql://source"
+        try:
+            self.assertEqual(
+                main.main(["--mode", "setup-replication", "--dry-run"]),
+                1,
+            )
+        finally:
+            os.environ.pop("SOURCE_DB_URI", None)
+            if saved is not None:
+                os.environ["TARGET_DB_URI"] = saved
 
 
 if __name__ == "__main__":

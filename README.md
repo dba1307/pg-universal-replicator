@@ -25,8 +25,10 @@ user-controlled cutover, for self-hosted and managed (RDS, Cloud SQL, Azure) ser
 | `rollback` | `--confirm` |
 | `make cutover` / `make rollback` | `CONFIRM=yes` (cutover also `LOCK_FLAG="--lock-source"`) |
 
-Use `--dry-run` to validate a mode and print its action plan without opening database connections or making
-changes. The cutover dry-run refuses to proceed unless confirmation and a source-locking policy are supplied.
+Use `--dry-run` to validate a mode and print its action plan. Precheck, setup, and parity modes open read-only
+database connections and report the replication-ready table count and primary-key/replica-identity issues.
+No data or replication objects are changed. The cutover dry-run refuses to proceed unless confirmation and a
+source-locking policy are supplied.
 
 For incident-safe operation, pass `--state-file /secure/path/migration-state.json` (or set
 `MIGRATION_STATE_FILE`). The tool atomically records cutover stages and failure state in JSON; no credentials
