@@ -29,6 +29,8 @@ and WAL disk. A failed setup leaves objects behind: inspect, then `make rollback
 
 ## 4. Cutover window
 1. Announce; stop/drain the application (pools included).
+   - Optionally run `python3 src/main.py --mode upgrade-cutover --confirm --lock-source --dry-run` first.
+   - For a durable audit trail, set `MIGRATION_STATE_FILE=/secure/path/migration-state.json`.
 2. `make cutover LOCK_FLAG="--lock-source" CONFIRM=yes`
    - locks source, terminates remaining client sessions, waits for 0 lag (default 600s, `--catchup-timeout`),
      checks row-count/checksum parity, syncs sequences (aborts if any are unreadable/missing), drops replication.

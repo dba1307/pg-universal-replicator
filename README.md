@@ -25,13 +25,62 @@ user-controlled cutover, for self-hosted and managed (RDS, Cloud SQL, Azure) ser
 | `rollback` | `--confirm` |
 | `make cutover` / `make rollback` | `CONFIRM=yes` (cutover also `LOCK_FLAG="--lock-source"`) |
 
+Use `--dry-run` to validate a mode and print its action plan without opening database connections or making
+changes. The cutover dry-run refuses to proceed unless confirmation and a source-locking policy are supplied.
+
+For incident-safe operation, pass `--state-file /secure/path/migration-state.json` (or set
+`MIGRATION_STATE_FILE`). The tool atomically records cutover stages and failure state in JSON; no credentials
+or connection strings are written.
+
 ## Workflow
+
+```mermaid
+flowchart LR
+    Start([Start]) --> Precheck{Prechecks pass?}
+
+    subgraph Preparation
+        Precheck -->|Yes| Freeze[Freeze DDL]
+        Freeze --> Create[Create publications and slots]
+        Create --> Copy[Run initial copy]
+        Copy --> Catchup[Wait for catch-up]
+        Catchup --> Ready{Replication ready?}
+    end
+
+    Ready -->|No| Diagnose[Diagnose replication]
+    Diagnose --> Copy
+
+    subgraph Cutover
+        Ready -->|Yes| Drain[Drain application]
+        Drain --> Lock[(Lock source database)]
+        Lock --> Lag{Lag is zero?}
+        Lag -->|No| Wait[Continue waiting]
+        Wait --> Lag
+        Lag -->|Yes| Parity{Exact parity passes?}
+        Parity -->|No| Unlock[Unlock source]
+        Unlock --> Retry[Fix issue and retry]
+        Retry --> Drain
+        Parity -->|Yes| Sequence[Sync sequences]
+        Sequence --> Teardown[Drop subscriptions, publications, and slots]
+    end
+
+    Teardown --> Complete([Cutover complete])
+    Complete --> Repoint[Repoint application]
+    Repoint --> Target[(Write to target)]
+
+    Teardown -->|Failure| Locked([Keep source locked])
+    Locked --> Recover[Investigate and recover manually]
+
+    Precheck -->|No| Stop([Stop migration])
+```
+
 1. `make precheck` – audit source/target.
 2. `make replicate SYNC_FLAG="--sync-schema"` – create publications, subscriptions, initial copy.
 3. `make postcheck` – subscriptions ready, apply workers running, lag acceptable.
 4. Run `vacuumdb --analyze-in-stages` on the target (logical replication does not carry planner statistics).
 5. *(optional rehearsal)* `make verify-parity` – exact comparison; with live writes expect transient mismatches.
 6. Stop/drain the application, then `make cutover LOCK_FLAG="--lock-source" CONFIRM=yes`.
+   - Cutover always performs full exact row-count/checksum parity verification; `--large-sample-rows` is
+     rehearsal-only and cannot be used to weaken cutover.
 7. Repoint the application. Full checklist: [RUNBOOK.md](RUNBOOK.md).
 
 ### Physical seeding (experimental)
