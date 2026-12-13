@@ -4,6 +4,53 @@ import tempfile
 from datetime import datetime, timezone
 
 
+def read_migration_state(path: str):
+    """Reads and minimally validates persisted migration state."""
+    if not path:
+        return None
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Could not read migration state file '{path}': {exc}") from exc
+
+    for field in ("mode", "stage", "updated_at"):
+        if field not in state:
+            raise RuntimeError(f"Migration state file '{path}' is missing required field '{field}'.")
+    return state
+
+
+def validate_cutover_resume(path: str, resume_requested: bool):
+    """Blocks unsafe retries after cutover teardown or completion."""
+    state = read_migration_state(path)
+    if state is None:
+        return
+    if state["mode"] != "upgrade-cutover":
+        raise RuntimeError("Migration state belongs to another mode; refusing cutover.")
+
+    if state["stage"] == "complete":
+        raise RuntimeError("Cutover is already complete; refusing to repeat destructive teardown.")
+    if state["stage"] == "failed_after_teardown_started":
+        raise RuntimeError(
+            "Previous cutover failed after teardown started. Manual recovery is required; "
+            "source lock must not be reset automatically."
+        )
+    if state["stage"] in {
+        "locking_source",
+        "waiting_for_replication",
+        "running_prechecks",
+        "verifying_exact_parity",
+        "syncing_sequences",
+        "tearing_down_replication",
+    } and not resume_requested:
+        raise RuntimeError(
+            f"Cutover has prior stage '{state['stage']}'. Re-run with --resume-cutover "
+            "only after confirming recovery state."
+        )
+
+
 def write_migration_state(path: str, mode: str, stage: str, details: dict = None):
     """Atomically writes non-secret migration state for retries and incident review."""
     if not path:

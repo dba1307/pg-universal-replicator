@@ -36,6 +36,12 @@ Use `--audit-log /secure/path/migration-audit.jsonl` (or set `MIGRATION_AUDIT_LO
 timestamped, JSON Lines audit events for cutover start, completion, and failure. Audit records contain no
 database credentials or connection strings.
 
+When `--state-file` is used, interrupted cutover stages are validated before retry:
+
+- Completed or post-teardown failures are not repeated automatically.
+- Re-running during an active cutover stage requires `--resume-cutover`.
+- A source unlocked after pre-teardown failure can be retried normally.
+
 ## Workflow
 
 ```mermaid
