@@ -601,6 +601,80 @@ def collect_object_inventory(src_conn):
     return inventory
 
 
+def compare_object_inventories(src_conn, tgt_conn):
+    """Compares source and target migration objects and returns approval findings."""
+    src_inventory = collect_object_inventory(src_conn)
+    tgt_inventory = collect_object_inventory(tgt_conn)
+
+    findings = []
+    comparable = (
+        "extensions",
+        "roles",
+        "sequences",
+        "views",
+        "triggers",
+        "functions",
+    )
+    for category in comparable:
+        missing = sorted(set(src_inventory[category]) - set(tgt_inventory[category]))
+        if missing:
+            findings.append(
+                {
+                    "category": category,
+                    "status": "missing_on_target",
+                    "objects": missing,
+                }
+            )
+
+    src_grants = {
+        (item["schema"], item["table"], item["role"], item["privilege"], item["grantable"])
+        for item in src_inventory["grants"]
+    }
+    tgt_grants = {
+        (item["schema"], item["table"], item["role"], item["privilege"], item["grantable"])
+        for item in tgt_inventory["grants"]
+    }
+    missing_grants = sorted(src_grants - tgt_grants)
+    if missing_grants:
+        findings.append(
+            {
+                "category": "grants",
+                "status": "missing_on_target",
+                "objects": [
+                    {
+                        "schema": schema,
+                        "table": table,
+                        "role": role,
+                        "privilege": privilege,
+                        "grantable": grantable,
+                    }
+                    for schema, table, role, privilege, grantable in missing_grants
+                ],
+            }
+        )
+
+    special_source = {
+        category: src_inventory[category]
+        for category in ("large_objects", "unlogged_tables", "materialized_views", "foreign_tables")
+        if src_inventory[category]
+    }
+    if special_source:
+        findings.append(
+            {
+                "category": "operator_managed_objects",
+                "status": "separate_migration_required",
+                "objects": special_source,
+            }
+        )
+
+    return {
+        "source": src_inventory,
+        "target": tgt_inventory,
+        "findings": findings,
+        "has_blocking_findings": bool(findings),
+    }
+
+
 def verify_schema_drift(src_conn, tgt_conn):
     """Refuses cutover when source and target table/column DDL has drifted."""
     with src_conn.cursor() as src_cur, tgt_conn.cursor() as tgt_cur:

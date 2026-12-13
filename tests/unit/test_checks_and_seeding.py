@@ -6,7 +6,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from checks import collect_object_inventory, has_valid_replica_identity, parse_os_arch, verify_schema_drift
+from checks import (
+    collect_object_inventory,
+    compare_object_inventories,
+    has_valid_replica_identity,
+    parse_os_arch,
+    verify_schema_drift,
+)
 from seeding.pgbackrest_seed import parse_stanza_info, restore_command
 
 DEBIAN = "PostgreSQL 13.14 (Debian 13.14-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc, 64-bit"
@@ -63,6 +69,50 @@ class ObjectInventoryTests(unittest.TestCase):
         self.assertEqual(inventory["views"], ["public.active_users"])
         self.assertEqual(inventory["sequences"], ["public.users_id_seq"])
         self.assertEqual(inventory["extensions"], ["pgcrypto"])
+
+
+class MigrationManifestTests(unittest.TestCase):
+    def test_finds_missing_extension_role_grant_and_special_objects(self):
+        source = {
+            "large_objects": ["12"],
+            "unlogged_tables": [],
+            "materialized_views": [],
+            "foreign_tables": [],
+            "roles": ["app_writer"],
+            "grants": [{"schema": "public", "table": "users", "role": "app_writer", "privilege": "SELECT", "grantable": False}],
+            "indexes": [],
+            "constraints": [],
+            "triggers": [],
+            "functions": [],
+            "views": [],
+            "sequences": [],
+            "extensions": ["pgcrypto"],
+        }
+        target = {
+            "large_objects": [],
+            "unlogged_tables": [],
+            "materialized_views": [],
+            "foreign_tables": [],
+            "roles": [],
+            "grants": [],
+            "indexes": [],
+            "constraints": [],
+            "triggers": [],
+            "functions": [],
+            "views": [],
+            "sequences": [],
+            "extensions": [],
+        }
+
+        with mock.patch("checks.collect_object_inventory", side_effect=[source, target]):
+            manifest = compare_object_inventories(mock.Mock(), mock.Mock())
+
+        categories = {finding["category"] for finding in manifest["findings"]}
+        self.assertIn("extensions", categories)
+        self.assertIn("roles", categories)
+        self.assertIn("grants", categories)
+        self.assertIn("operator_managed_objects", categories)
+        self.assertTrue(manifest["has_blocking_findings"])
 
 
 class SchemaDriftTests(unittest.TestCase):
