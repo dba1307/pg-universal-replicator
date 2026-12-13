@@ -7,7 +7,12 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from migration_state import append_audit_event, write_migration_state
+from migration_state import (
+    append_audit_event,
+    read_migration_state,
+    validate_cutover_resume,
+    write_migration_state,
+)
 
 
 class MigrationStateTests(unittest.TestCase):
@@ -37,6 +42,35 @@ class MigrationStateTests(unittest.TestCase):
 
             self.assertEqual([line["event"] for line in lines], ["lock_started", "cutover_complete"])
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_complete_state_blocks_repeat_cutover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            write_migration_state(path, "upgrade-cutover", "complete")
+            with self.assertRaisesRegex(RuntimeError, "already complete"):
+                validate_cutover_resume(path, resume_requested=False)
+
+    def test_active_state_requires_explicit_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            write_migration_state(path, "upgrade-cutover", "verifying_exact_parity")
+            with self.assertRaisesRegex(RuntimeError, "resume-cutover"):
+                validate_cutover_resume(path, resume_requested=False)
+            validate_cutover_resume(path, resume_requested=True)
+
+    def test_post_teardown_failure_requires_manual_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            write_migration_state(path, "upgrade-cutover", "failed_after_teardown_started")
+            with self.assertRaisesRegex(RuntimeError, "Manual recovery"):
+                validate_cutover_resume(path, resume_requested=True)
+
+    def test_reads_valid_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            write_migration_state(path, "upgrade-cutover", "aborted_source_unlocked")
+            state = read_migration_state(path)
+            self.assertEqual(state["stage"], "aborted_source_unlocked")
 
 
 if __name__ == "__main__":

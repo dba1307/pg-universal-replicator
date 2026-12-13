@@ -22,7 +22,7 @@ from schema_sync import reindex_database, sync_schema, sync_sequences
 from seeding.pgbackrest_seed import restore_command, validate_pgbackrest_compatibility
 from utils import max_lsn, redact, sub_for_pub
 from verify_parity import verify_data_parity
-from migration_state import append_audit_event, write_migration_state
+from migration_state import append_audit_event, validate_cutover_resume, write_migration_state
 
 MODES = ["precheck", "setup-replication", "postcheck", "verify-parity", "upgrade-cutover", "rollback"]
 
@@ -52,6 +52,8 @@ def build_parser():
                    help="optional JSON file used to persist cutover stage state")
     p.add_argument("--audit-log", default=os.environ.get("MIGRATION_AUDIT_LOG"),
                    help="optional JSON Lines file for migration audit events")
+    p.add_argument("--resume-cutover", action="store_true",
+                   help="resume an interrupted cutover after confirming persisted recovery state")
     return p
 
 
@@ -131,6 +133,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
         raise RuntimeError("upgrade-cutover is destructive (drops replication). Re-run with --confirm.")
     if not args.lock_source:
         raise RuntimeError("Refusing to cut over with a writable source: re-run with --lock-source.")
+    validate_cutover_resume(args.state_file, args.resume_cutover)
 
     timeout = args.catchup_timeout if args.catchup_timeout is not None else 600
     locked = False
