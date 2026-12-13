@@ -195,6 +195,46 @@ def unlock_source_writes(src_conn):
         print(f"[UNLOCKED] Source database '{db_name}' is writable again.")
 
 
+def verify_source_is_locked(src_conn):
+    """Confirms database-wide read-only state and that no application sessions remain."""
+    with src_conn.cursor() as cur:
+        cur.execute("SELECT current_database();")
+        db_name = cur.fetchone()[0]
+
+        cur.execute(
+            """
+            SELECT setconfig
+            FROM pg_db_role_setting
+            WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = %s)
+              AND setrole = 0;
+            """,
+            [db_name],
+        )
+        row = cur.fetchone()
+        settings = set(row[0]) if row and row[0] else set()
+        if "default_transaction_read_only=on" not in settings:
+            raise RuntimeError(
+                f"Source database '{db_name}' does not have default_transaction_read_only=on."
+            )
+
+        cur.execute(
+            """
+            SELECT pid, usename, application_name
+            FROM pg_stat_activity
+            WHERE datname = %s
+              AND backend_type = 'client backend'
+              AND pid <> pg_backend_pid()
+              AND application_name <> 'pg-universal-replicator';
+            """,
+            [db_name],
+        )
+        remaining = cur.fetchall()
+        if remaining:
+            raise RuntimeError(
+                f"Source database '{db_name}' still has active application session(s): {remaining}"
+            )
+
+
 def _drop_subscription(cur, sub_name: str):
     ident = sql.Identifier(sub_name)
     try:

@@ -15,6 +15,7 @@ from replicator import (
     lock_source_writes,
     teardown_upgrade_replication,
     unlock_source_writes,
+    verify_source_is_locked,
     verify_origin_lsn_not_behind_slots,
 )
 from schema_sync import reindex_database, sync_schema, sync_sequences
@@ -138,6 +139,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
             # Set before the lock call: it may fail after ALTER DATABASE changed source state.
             locked = True
             lock_source_writes(src_conn, terminate_sessions=True)
+            verify_source_is_locked(src_conn)
 
         # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
         write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication")
