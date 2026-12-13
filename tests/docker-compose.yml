@@ -10,10 +10,11 @@ services:
     ports:
       - "5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d appdb"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d appdb"]
       interval: 2s
       timeout: 3s
       retries: 30
+      start_period: 5s
 
   pg-target:
     image: postgres:17
@@ -26,7 +27,8 @@ services:
     ports:
       - "5434:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d appdb"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d appdb"]
       interval: 2s
       timeout: 3s
       retries: 30
+      start_period: 5s

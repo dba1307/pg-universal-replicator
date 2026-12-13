@@ -45,7 +45,18 @@ test-up: ## Spin up PG 13 (Source) and PG 17 (Target) Docker containers
 	docker compose -f tests/docker-compose.yml up -d --wait
 
 test-seed: ## Load sample tables into PG 13
-	psql "postgresql://postgres:testpassword@localhost:5433/appdb" -f tests/seed_test_data.sql
+	@set -e; \
+	attempt=1; \
+	while [ $$attempt -le 10 ]; do \
+		if PGPASSWORD=testpassword psql "host=127.0.0.1 port=5433 dbname=appdb user=postgres sslmode=disable connect_timeout=5" -v ON_ERROR_STOP=1 -c "DROP TABLE IF EXISTS events, users CASCADE;" >/dev/null 2>&1 \
+		&& PGPASSWORD=testpassword psql "host=127.0.0.1 port=5433 dbname=appdb user=postgres sslmode=disable connect_timeout=5" -v ON_ERROR_STOP=1 -f tests/seed_test_data.sql; then exit 0; fi; \
+		echo "PostgreSQL source not ready; attempt $$attempt/10"; \
+		attempt=$$((attempt + 1)); \
+		sleep 2; \
+	done; \
+	echo "--- pg-source-13 logs ---"; \
+	docker compose -f tests/docker-compose.yml logs pg-source || true; \
+	exit 1
 
 test-e2e: test-up test-seed ## Run full local end-to-end test including parity verification and manual cutover
 	@set -e; \
