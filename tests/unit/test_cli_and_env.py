@@ -119,6 +119,27 @@ class CutoverOrderingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             main.cutover(self._args(lock_source=False), mock.Mock(), mock.Mock(), 1)
 
+    def test_cutover_always_uses_exact_parity(self):
+        import main
+        from unittest import mock
+        m = self._patched()
+        main.cutover(self._args(large_sample_rows=100), mock.Mock(), mock.Mock(), 1)
+        self.assertIsNone(m["verify_data_parity"].call_args.kwargs["large_table_sample_rows"])
+
+
+class DryRunTests(unittest.TestCase):
+    def test_dry_run_requires_no_database_environment(self):
+        import main
+        self.assertEqual(main.main(["--mode", "postcheck", "--dry-run"]), 0)
+
+    def test_dry_run_cutover_requires_confirmation_and_lock_policy(self):
+        import main
+        self.assertEqual(main.main(["--mode", "upgrade-cutover", "--dry-run"]), 1)
+        self.assertEqual(
+            main.main(["--mode", "upgrade-cutover", "--dry-run", "--confirm", "--lock-source"]),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
