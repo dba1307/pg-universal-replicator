@@ -33,7 +33,8 @@ E2E migration test. It remains a *release candidate pending a rehearsal on a pro
 Capacity guardrails (senders, slots incl. table-sync, target workers), replica-identity and large-object checks,
 collation/role/trigger warnings, clean-state check, `--confirm` gates, auto-unlock on pre-teardown failure,
 schema-sync safety (single transaction, refuses non-empty target), notifier that cannot fail a job, `ci.yml`,
-Dockerfile, `.env.example`, runbook, 26 unit tests (including cutover ordering and lock-failure coverage).
+Dockerfile, `.env.example`, runbook, 41 unit tests (including cutover ordering, lock-failure, schema-drift,
+and teardown-reconciliation coverage).
 
 ## Still required before production (not something code alone can fix)
 1. **Complete a full rehearsal on a production-sized copy.** The Docker E2E test covers PostgreSQL 13-to-17

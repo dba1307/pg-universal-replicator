@@ -403,6 +403,51 @@ def run_prechecks(
     }
 
 
+SCHEMA_SIGNATURE_QUERY = """
+SELECT
+    n.nspname,
+    c.relname,
+    c.relkind,
+    a.attnum,
+    a.attname,
+    pg_catalog.format_type(a.atttypid, a.atttypmod),
+    a.attnotnull,
+    COALESCE(pg_get_expr(d.adbin, d.adrelid), ''),
+    a.attidentity,
+    c.relispartition
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid
+LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+WHERE c.relkind IN ('r', 'p')
+  AND a.attnum > 0
+  AND NOT a.attisdropped
+  AND NOT c.relispartition
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND n.nspname NOT LIKE 'pg\\_toast%'
+ORDER BY n.nspname, c.relname, a.attnum;
+"""
+
+
+def verify_schema_drift(src_conn, tgt_conn):
+    """Refuses cutover when source and target table/column DDL has drifted."""
+    with src_conn.cursor() as src_cur, tgt_conn.cursor() as tgt_cur:
+        src_cur.execute(SCHEMA_SIGNATURE_QUERY)
+        tgt_cur.execute(SCHEMA_SIGNATURE_QUERY)
+        src_signature = src_cur.fetchall()
+        tgt_signature = tgt_cur.fetchall()
+
+    if src_signature != tgt_signature:
+        src_set = set(src_signature)
+        tgt_set = set(tgt_signature)
+        missing = sorted(src_set - tgt_set)[:20]
+        extra = sorted(tgt_set - src_set)[:20]
+        raise RuntimeError(
+            "Source/Target schema drift detected before cutover. "
+            f"Missing or changed on target: {missing}; extra or changed on source: {extra}"
+        )
+
+
 def _replication_problems(src_conn, tgt_conn, max_allowed_lag_bytes):
     """Returns (problems, ok_lines) describing the current health of this tool's replication."""
     problems, ok_lines = [], []

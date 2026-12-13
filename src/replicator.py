@@ -264,11 +264,23 @@ def _drop_publications_and_slots(src_conn, label: str):
 
 def teardown_upgrade_replication(src_conn, tgt_conn):
     """Drops subscriptions (which drops their slots) and publications at final cutover."""
+    reconcile_upgrade_replication(src_conn, tgt_conn)
+
+
+def reconcile_upgrade_replication(src_conn, tgt_conn):
+    """Finishes any partial subscription/publication/slot teardown and verifies it is complete."""
     objs = find_orchestrator_objects(src_conn, tgt_conn)
     with tgt_conn.cursor() as cur:
         for sub_name in objs["subscriptions"]:
             _drop_subscription(cur, sub_name)
     _drop_publications_and_slots(src_conn, "OK")
+
+    remaining = find_orchestrator_objects(src_conn, tgt_conn)
+    if remaining["subscriptions"] or remaining["publications"] or remaining["slots"]:
+        raise RuntimeError(
+            f"Teardown reconciliation incomplete: {remaining}. "
+            "Source remains locked; inspect and run reconciliation again."
+        )
 
 
 def emergency_rollback(src_conn, tgt_conn):

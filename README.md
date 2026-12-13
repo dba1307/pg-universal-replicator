@@ -14,7 +14,7 @@ user-controlled cutover, for self-hosted and managed (RDS, Cloud SQL, Azure) ser
 * **Large-table isolation:** tables (partition trees summed) at or above `--threshold-gb` (default 500) get their own
   publication, slot and subscription. Object names are hash-suffixed so they are valid slot names for any table name.
 * **Safe cutover:** locks the source (read-only **and** terminates existing sessions), waits for zero replication lag,
-  verifies exact row counts + row checksums, syncs sequences, then drops replication. If anything fails before
+  verifies table/column schema drift and exact row counts + row checksums, syncs sequences, then reconciles and drops replication. If anything fails before
   teardown the source is unlocked automatically and replication is left intact.
 * **Seeding:** `logical-copy` (default), or physical seeding via pgBackRest / cloud snapshot in two explicit phases.
 

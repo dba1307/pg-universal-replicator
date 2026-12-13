@@ -68,7 +68,7 @@ class CutoverOrderingTests(unittest.TestCase):
             "standard_tables": [("public", "t", 1, False)], "large_tables": [],
             "src_meta": {"version": 130000}, "tgt_meta": {"version": 170000}, "cross_os_warning": False,
         }
-        names = ["lock_source_writes", "verify_source_is_locked", "unlock_source_writes", "run_postchecks", "run_prechecks",
+        names = ["lock_source_writes", "verify_source_is_locked", "verify_schema_drift", "unlock_source_writes", "run_postchecks", "run_prechecks",
                  "verify_data_parity", "sync_sequences", "teardown_upgrade_replication", "reindex_database"]
         patches = {n: mock.patch.object(main, n) for n in names}
         mocks = {n: p.start() for n, p in patches.items()}
@@ -83,11 +83,11 @@ class CutoverOrderingTests(unittest.TestCase):
         from unittest import mock
         m = self._patched()
         order = []
-        for name in ("lock_source_writes", "verify_source_is_locked", "run_postchecks", "verify_data_parity", "sync_sequences",
+        for name in ("lock_source_writes", "verify_source_is_locked", "run_postchecks", "verify_schema_drift", "verify_data_parity", "sync_sequences",
                      "teardown_upgrade_replication"):
             m[name].side_effect = (lambda n: lambda *a, **k: order.append(n))(name)
         main.cutover(self._args(), mock.Mock(), mock.Mock(), 1)
-        self.assertEqual(order, ["lock_source_writes", "verify_source_is_locked", "run_postchecks", "verify_data_parity",
+        self.assertEqual(order, ["lock_source_writes", "verify_source_is_locked", "run_postchecks", "verify_schema_drift", "verify_data_parity",
                                  "sync_sequences", "teardown_upgrade_replication"])
         m["unlock_source_writes"].assert_not_called()
         self.assertEqual(m["run_postchecks"].call_args.kwargs["max_allowed_lag_bytes"], 0)
