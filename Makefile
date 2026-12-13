@@ -7,6 +7,9 @@ SEEDING ?= logical-copy
 STANZA ?= main
 CONFIRM ?= no
 CONFIRM_FLAG = $(if $(filter yes,$(CONFIRM)),--confirm,)
+DRY_RUN_FLAG = $(if $(filter yes,$(DRY_RUN)),--dry-run,)
+STATE_FILE ?=
+STATE_FILE_FLAG = $(if $(STATE_FILE),--state-file $(STATE_FILE),)
 
 help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -27,7 +30,7 @@ verify-parity: ## Verify exact row counts and cryptographic checksums between So
 	$(PYTHON) src/main.py --mode verify-parity --threshold-gb $(THRESHOLD_GB)
 
 cutover: ## Manual cutover. Needs CONFIRM=yes and LOCK_FLAG="--lock-source" (locks source, verifies 0 lag + parity, syncs sequences, drops slots)
-	$(PYTHON) src/main.py --mode upgrade-cutover --seeding $(SEEDING) --threshold-gb $(THRESHOLD_GB) $(LOCK_FLAG) $(CONFIRM_FLAG)
+	$(PYTHON) src/main.py --mode upgrade-cutover --seeding $(SEEDING) --threshold-gb $(THRESHOLD_GB) $(LOCK_FLAG) $(CONFIRM_FLAG) $(DRY_RUN_FLAG) $(STATE_FILE_FLAG)
 
 rollback: ## Emergency cleanup of all publications, subscriptions, slots, and read-only locks (needs CONFIRM=yes)
 	$(PYTHON) src/main.py --mode rollback $(CONFIRM_FLAG)
