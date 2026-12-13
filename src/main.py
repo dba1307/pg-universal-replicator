@@ -13,6 +13,8 @@ from replicator import (
     emergency_rollback,
     find_orchestrator_objects,
     lock_source_writes,
+    capture_source_change_counter,
+    verify_no_source_changes,
     teardown_upgrade_replication,
     unlock_source_writes,
     verify_source_is_locked,
@@ -155,6 +157,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
             locked = True
             lock_source_writes(src_conn, terminate_sessions=True)
             verify_source_is_locked(src_conn)
+            source_change_counter = capture_source_change_counter(src_conn)
 
         # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
         write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication")
@@ -164,11 +167,13 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
             src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False
         )
         verify_schema_drift(src_conn, tgt_conn)
+        verify_no_source_changes(src_conn, source_change_counter)
         write_migration_state(args.state_file, "upgrade-cutover", "verifying_exact_parity")
         verify_data_parity(
             src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
             large_table_sample_rows=None, size_threshold=threshold_bytes,
         )
+        verify_no_source_changes(src_conn, source_change_counter)
         write_migration_state(args.state_file, "upgrade-cutover", "syncing_sequences")
         sync_sequences(src_conn, tgt_conn, buffer=0, strict=True)
 
