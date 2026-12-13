@@ -122,10 +122,19 @@ def logical_setup(args, src_conn, tgt_conn, src_uri, tgt_uri, sub_src_uri, thres
             src_version=report["src_meta"]["version"], create_slots=False,
         )
         create_subscriptions(tgt_conn, sub_src_uri, list(slots), copy_data=True)
+        sync_sequences(src_conn, tgt_conn, buffer=10000, strict=False)
     except Exception:
-        print("[ERROR] Setup failed part-way. Inspect, then clean up with: --mode rollback --confirm", file=sys.stderr)
+        print("[ERROR] Setup failed part-way. Cleaning up publications, slots, subscriptions, and locks.", file=sys.stderr)
+        try:
+            emergency_rollback(src_conn, tgt_conn)
+            print("[OK] Partial setup cleaned up automatically.", file=sys.stderr)
+        except Exception as cleanup_exc:
+            print(
+                f"[ERROR] Automatic setup cleanup failed: {cleanup_exc}. "
+                "Run --mode rollback --confirm.",
+                file=sys.stderr,
+            )
         raise
-    sync_sequences(src_conn, tgt_conn, buffer=10000, strict=False)
 
 
 def cutover(args, src_conn, tgt_conn, threshold_bytes):

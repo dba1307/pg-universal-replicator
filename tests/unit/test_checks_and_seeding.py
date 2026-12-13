@@ -5,12 +5,26 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from checks import parse_os_arch
+from checks import has_valid_replica_identity, parse_os_arch
 from seeding.pgbackrest_seed import parse_stanza_info, restore_command
 
 DEBIAN = "PostgreSQL 13.14 (Debian 13.14-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc, 64-bit"
 ALPINE = "PostgreSQL 16.2 on aarch64-unknown-linux-musl, compiled by gcc, 64-bit"
 RDS = "PostgreSQL 15.4 on aarch64-unknown-linux-gnu, compiled by gcc (GCC) 7.3.1, 64-bit"
+
+
+class ReplicaIdentityTests(unittest.TestCase):
+    def test_primary_key_is_valid(self):
+        self.assertTrue(has_valid_replica_identity(True, "d"))
+
+    def test_full_replica_identity_is_valid(self):
+        self.assertTrue(has_valid_replica_identity(False, "f"))
+
+    def test_index_replica_identity_is_valid(self):
+        self.assertTrue(has_valid_replica_identity(False, "i"))
+
+    def test_nothing_replica_identity_is_not_valid(self):
+        self.assertFalse(has_valid_replica_identity(False, "n"))
 
 
 class OsArchTests(unittest.TestCase):

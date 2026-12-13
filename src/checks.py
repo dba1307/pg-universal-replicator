@@ -16,6 +16,11 @@ _SETTING_NAMES = (
 )
 
 
+def has_valid_replica_identity(has_pk: bool, replident: str) -> bool:
+    """A primary key or an explicit FULL/INDEX replica identity can support logical replication."""
+    return bool(has_pk or replident in ("f", "i"))
+
+
 def parse_os_arch(version_banner: str):
     """Extracts OS family and CPU architecture from PostgreSQL version() banner."""
     arch_match = re.search(r"on\s+([a-zA-Z0-9_]+)-", version_banner)
@@ -361,8 +366,11 @@ def run_prechecks(
                 if src_meta["version"] < 130000:
                     errors.append(f"PARTITIONED TABLE {fqn}: publish_via_partition_root requires PostgreSQL 13+.")
 
-            if not has_pk:
-                errors.append(f"MISSING PRIMARY KEY: {fqn}")
+            if not has_valid_replica_identity(bool(has_pk), replident):
+                errors.append(
+                    f"MISSING PRIMARY KEY / REPLICA IDENTITY: {fqn}; "
+                    "set a primary key or configure REPLICA IDENTITY FULL or INDEX."
+                )
             if replident == "n":
                 errors.append(f"REPLICA IDENTITY NOTHING on {fqn}: UPDATE/DELETE would fail once published.")
             if has_auto:
