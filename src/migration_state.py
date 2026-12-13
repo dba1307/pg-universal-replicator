@@ -92,6 +92,7 @@ def write_migration_state(path: str, mode: str, stage: str, details: dict = None
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_path, path)
+        os.chmod(path, 0o600)
     except Exception:
         try:
             os.unlink(temp_path)
@@ -117,6 +118,8 @@ def append_audit_event(path: str, mode: str, event: str, details: dict = None, r
 
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
+    if os.path.exists(path):
+        os.chmod(path, 0o600)
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
         line = json.dumps(payload, sort_keys=True) + "\n"

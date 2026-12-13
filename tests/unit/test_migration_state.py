@@ -35,6 +35,10 @@ class MigrationStateTests(unittest.TestCase):
     def test_appends_private_json_lines_audit_event(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "audit.jsonl")
+            os.chmod(directory, 0o700)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("")
+            os.chmod(path, 0o644)
             append_audit_event(path, "upgrade-cutover", "lock_started")
             append_audit_event(path, "upgrade-cutover", "cutover_complete")
 
@@ -42,6 +46,21 @@ class MigrationStateTests(unittest.TestCase):
                 lines = [json.loads(line) for line in handle if line.strip()]
 
             self.assertEqual([line["event"] for line in lines], ["lock_started", "cutover_complete"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_tightens_existing_state_file_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "migration-state.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({
+                    "mode": "upgrade-cutover",
+                    "stage": "failed_before_lock",
+                    "updated_at": "2026-01-01T00:00:00+00:00",
+                }, handle)
+            os.chmod(path, 0o644)
+
+            write_migration_state(path, "upgrade-cutover", "locking_source")
+
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_complete_state_blocks_repeat_cutover(self):
