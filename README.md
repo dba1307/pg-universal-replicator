@@ -35,23 +35,42 @@ or connection strings are written.
 ## Workflow
 
 ```mermaid
-flowchart TD
-    A[Precheck source and target] --> B[Create publications and subscriptions]
-    B --> C[Initial copy and catch-up]
-    C --> D[Analyze target and verify parity]
-    D --> E[Drain application and lock source]
-    E --> F[Wait for zero lag]
-    F --> G[Verify exact data parity]
-    G --> H[Sync sequences]
-    H --> I[Drop replication objects]
-    I --> J[Repoint application to target]
+flowchart LR
+    Start([Start]) --> Precheck{Prechecks pass?}
 
-    E -->|Cutover check fails| K[Unlock source]
-    K --> L[Fix issue and retry]
-    L --> D
+    subgraph Preparation
+        Precheck -->|Yes| Freeze[Freeze DDL]
+        Freeze --> Create[Create publications and slots]
+        Create --> Copy[Run initial copy]
+        Copy --> Catchup[Wait for catch-up]
+        Catchup --> Ready{Replication ready?}
+    end
 
-    I -->|Teardown fails| M[Keep source locked]
-    M --> N[Investigate and recover manually]
+    Ready -->|No| Diagnose[Diagnose replication]
+    Diagnose --> Copy
+
+    subgraph Cutover
+        Ready -->|Yes| Drain[Drain application]
+        Drain --> Lock[(Lock source database)]
+        Lock --> Lag{Lag is zero?}
+        Lag -->|No| Wait[Continue waiting]
+        Wait --> Lag
+        Lag -->|Yes| Parity{Exact parity passes?}
+        Parity -->|No| Unlock[Unlock source]
+        Unlock --> Retry[Fix issue and retry]
+        Retry --> Drain
+        Parity -->|Yes| Sequence[Sync sequences]
+        Sequence --> Teardown[Drop subscriptions, publications, and slots]
+    end
+
+    Teardown --> Complete([Cutover complete])
+    Complete --> Repoint[Repoint application]
+    Repoint --> Target[(Write to target)]
+
+    Teardown -->|Failure| Locked([Keep source locked])
+    Locked --> Recover[Investigate and recover manually]
+
+    Precheck -->|No| Stop([Stop migration])
 ```
 
 1. `make precheck` – audit source/target.
