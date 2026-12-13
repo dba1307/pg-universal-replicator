@@ -143,6 +143,37 @@ class CutoverOrderingTests(unittest.TestCase):
         self.assertIsNone(m["verify_data_parity"].call_args.kwargs["large_table_sample_rows"])
 
 
+class SourceLockTests(unittest.TestCase):
+    def _connection(self, db_settings, remaining_sessions):
+        from unittest import mock
+        cursor = mock.MagicMock()
+        cursor.__enter__.return_value = cursor
+        cursor.fetchone.side_effect = [("appdb",), (db_settings,)]
+        cursor.fetchall.return_value = remaining_sessions
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        return connection
+
+    def test_accepts_read_only_source_without_application_sessions(self):
+        from replicator import verify_source_is_locked
+        verify_source_is_locked(self._connection(["default_transaction_read_only=on"], []))
+
+    def test_rejects_missing_read_only_setting(self):
+        from replicator import verify_source_is_locked
+        with self.assertRaisesRegex(RuntimeError, "does not have"):
+            verify_source_is_locked(self._connection([], []))
+
+    def test_rejects_remaining_application_sessions(self):
+        from replicator import verify_source_is_locked
+        with self.assertRaisesRegex(RuntimeError, "active application session"):
+            verify_source_is_locked(
+                self._connection(
+                    ["default_transaction_read_only=on"],
+                    [(123, "app", "application")],
+                )
+            )
+
+
 class DryRunTests(unittest.TestCase):
     def test_dry_run_requires_no_database_environment(self):
         import main

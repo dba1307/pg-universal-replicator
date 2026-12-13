@@ -22,6 +22,7 @@ class MigrationStateTests(unittest.TestCase):
             self.assertEqual(state["mode"], "upgrade-cutover")
             self.assertEqual(state["stage"], "locking_source")
             self.assertIn("updated_at", state)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_no_op_without_path(self):
         write_migration_state(None, "upgrade-cutover", "complete")

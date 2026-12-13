@@ -21,6 +21,7 @@ def write_migration_state(path: str, mode: str, stage: str, details: dict = None
     os.makedirs(directory, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix=".migration-state-", dir=directory, text=True)
     try:
+        os.chmod(temp_path, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
