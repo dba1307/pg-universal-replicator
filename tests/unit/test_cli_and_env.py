@@ -190,6 +190,21 @@ class DryRunTests(unittest.TestCase):
             0,
         )
 
+    def test_dry_run_setup_requires_target_database(self):
+        import main
+        import os
+        saved = os.environ.pop("TARGET_DB_URI", None)
+        os.environ["SOURCE_DB_URI"] = "postgresql://source"
+        try:
+            self.assertEqual(
+                main.main(["--mode", "setup-replication", "--dry-run"]),
+                1,
+            )
+        finally:
+            os.environ.pop("SOURCE_DB_URI", None)
+            if saved is not None:
+                os.environ["TARGET_DB_URI"] = saved
+
 
 if __name__ == "__main__":
     unittest.main()

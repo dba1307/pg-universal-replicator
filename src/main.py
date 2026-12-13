@@ -222,12 +222,32 @@ def run(args):
             "upgrade-cutover": "Lock source, verify exact parity, sync sequences, then tear down replication.",
             "rollback": "Drop orchestrator subscriptions, publications, slots, and reset the read-only source setting.",
         }
-        print("[DRY-RUN] No database connections or changes will be made.")
+        print("[DRY-RUN] No database changes will be made.")
         print(f"[DRY-RUN] Mode: {args.mode}")
         print(f"[DRY-RUN] Planned action: {actions[args.mode]}")
         if args.mode == "upgrade-cutover":
             print(f"[DRY-RUN] Source lock: {'enabled' if args.lock_source else 'disabled'}")
             print("[DRY-RUN] Cutover parity: exact (sampling is not permitted)")
+        if args.mode in {"precheck", "setup-replication", "verify-parity"}:
+            src_uri = require_env("SOURCE_DB_URI")
+            tgt_uri = os.environ.get("TARGET_DB_URI")
+            if args.mode in {"setup-replication", "verify-parity"} and not tgt_uri:
+                raise RuntimeError(f"TARGET_DB_URI is required for {args.mode} dry-run.")
+            threshold_bytes = int(args.threshold_gb * (1024**3))
+            with ExitStack() as stack:
+                src_conn = stack.enter_context(connect(src_uri))
+                tgt_conn = None
+                if tgt_uri:
+                    tgt_conn = stack.enter_context(connect(tgt_uri))
+                report = run_prechecks(
+                    src_conn,
+                    tgt_conn,
+                    seeding_method=args.seeding,
+                    size_threshold=threshold_bytes,
+                    guardrails=args.mode == "precheck",
+                )
+            print(f"[DRY-RUN] Replication-ready tables: {len(report['standard_tables']) + len(report['large_tables'])}")
+            print("[DRY-RUN] Table primary-key and replica-identity validation passed.")
         return
 
     src_uri = require_env("SOURCE_DB_URI")
