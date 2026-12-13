@@ -1,11 +1,12 @@
 import unittest
+from unittest import mock
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from checks import has_valid_replica_identity, parse_os_arch
+from checks import has_valid_replica_identity, parse_os_arch, verify_schema_drift
 from seeding.pgbackrest_seed import parse_stanza_info, restore_command
 
 DEBIAN = "PostgreSQL 13.14 (Debian 13.14-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc, 64-bit"
@@ -25,6 +26,43 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_nothing_replica_identity_is_not_valid(self):
         self.assertFalse(has_valid_replica_identity(False, "n"))
+
+
+class SchemaDriftTests(unittest.TestCase):
+    def _connection(self, rows):
+        cursor = mock.MagicMock()
+        cursor.__enter__.return_value = cursor
+        cursor.fetchall.return_value = rows
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+        return connection
+
+    def test_matching_schema_signatures_pass(self):
+        rows = [("public", "users", "r", 1, "id", "integer", True, "", "", False)]
+        verify_schema_drift(self._connection(rows), self._connection(rows))
+
+    def test_schema_drift_is_rejected(self):
+        source = [("public", "users", "r", 1, "id", "integer", True, "", "", False)]
+        target = [("public", "users", "r", 1, "id", "bigint", True, "", "", False)]
+        with self.assertRaisesRegex(RuntimeError, "schema drift"):
+            verify_schema_drift(self._connection(source), self._connection(target))
+
+
+class TeardownRecoveryTests(unittest.TestCase):
+    def test_reconciliation_rejects_remaining_objects(self):
+        from replicator import reconcile_upgrade_replication
+        source = mock.MagicMock()
+        target = mock.MagicMock()
+        target.cursor.return_value.__enter__.return_value = target.cursor.return_value
+
+        with mock.patch("replicator.find_orchestrator_objects") as find, \
+             mock.patch("replicator._drop_publications_and_slots"):
+            find.side_effect = [
+                {"subscriptions": [], "publications": ["pub_standard"], "slots": [("sub_standard", False)]},
+                {"subscriptions": [], "publications": ["pub_standard"], "slots": [("sub_standard", False)]},
+            ]
+            with self.assertRaisesRegex(RuntimeError, "Teardown reconciliation incomplete"):
+                reconcile_upgrade_replication(source, target)
 
 
 class OsArchTests(unittest.TestCase):

@@ -4,7 +4,7 @@ import sys
 import traceback
 from contextlib import ExitStack
 
-from checks import run_postchecks, run_prechecks
+from checks import run_postchecks, run_prechecks, verify_schema_drift
 from db import connect
 from replicator import (
     assert_clean_state,
@@ -163,6 +163,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
         report = run_prechecks(
             src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False
         )
+        verify_schema_drift(src_conn, tgt_conn)
         write_migration_state(args.state_file, "upgrade-cutover", "verifying_exact_parity")
         verify_data_parity(
             src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
