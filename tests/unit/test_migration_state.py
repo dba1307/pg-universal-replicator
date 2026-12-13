@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from migration_state import (
     append_audit_event,
+    new_migration_run,
     read_migration_state,
     validate_cutover_resume,
     write_migration_state,
@@ -71,6 +72,19 @@ class MigrationStateTests(unittest.TestCase):
             write_migration_state(path, "upgrade-cutover", "aborted_source_unlocked")
             state = read_migration_state(path)
             self.assertEqual(state["stage"], "aborted_source_unlocked")
+
+    def test_run_id_is_reused_and_history_is_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            run_id = new_migration_run("upgrade-cutover")
+            write_migration_state(path, "upgrade-cutover", "locking_source", run_id=run_id)
+            write_migration_state(path, "upgrade-cutover", "waiting_for_replication")
+            state = read_migration_state(path)
+            self.assertEqual(state["run_id"], run_id)
+            self.assertEqual(
+                [entry["stage"] for entry in state["history"]],
+                ["locking_source", "waiting_for_replication"],
+            )
 
 
 if __name__ == "__main__":
