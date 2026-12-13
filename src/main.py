@@ -21,6 +21,7 @@ from schema_sync import reindex_database, sync_schema, sync_sequences
 from seeding.pgbackrest_seed import restore_command, validate_pgbackrest_compatibility
 from utils import max_lsn, redact, sub_for_pub
 from verify_parity import verify_data_parity
+from migration_state import write_migration_state
 
 MODES = ["precheck", "setup-replication", "postcheck", "verify-parity", "upgrade-cutover", "rollback"]
 
@@ -48,6 +49,9 @@ def build_parser():
     p.add_argument("--catchup-timeout", type=int, default=None,
                    help="seconds to wait for replication to become healthy (default: 600 for cutover, 0 otherwise)")
     p.add_argument("--debug", action="store_true", help="print tracebacks")
+    p.add_argument("--dry-run", action="store_true", help="validate arguments and print the action plan without database changes")
+    p.add_argument("--state-file", default=os.environ.get("MIGRATION_STATE_FILE"),
+                   help="optional JSON file used to persist cutover stage state")
     return p
 
 
@@ -136,39 +140,77 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
     past_point_of_no_return = False
     try:
         if args.lock_source:
+            write_migration_state(args.state_file, "upgrade-cutover", "locking_source")
             lock_source_writes(src_conn, terminate_sessions=not args.keep_sessions)
             locked = True
 
         # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
+        write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication")
         run_postchecks(src_conn, tgt_conn, max_allowed_lag_bytes=0, timeout_s=timeout)
+        write_migration_state(args.state_file, "upgrade-cutover", "running_prechecks")
         report = run_prechecks(
             src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False
         )
+        write_migration_state(args.state_file, "upgrade-cutover", "verifying_exact_parity")
         verify_data_parity(
             src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
-            large_table_sample_rows=args.large_sample_rows, size_threshold=threshold_bytes,
+            large_table_sample_rows=None, size_threshold=threshold_bytes,
         )
+        write_migration_state(args.state_file, "upgrade-cutover", "syncing_sequences")
         sync_sequences(src_conn, tgt_conn, buffer=0, strict=True)
 
+        write_migration_state(args.state_file, "upgrade-cutover", "tearing_down_replication")
         past_point_of_no_return = True
         teardown_upgrade_replication(src_conn, tgt_conn)
         physical = args.seeding != "logical-copy"
         if args.reindex or (physical and report["cross_os_warning"]):
             reindex_database(tgt_conn)
+        write_migration_state(args.state_file, "upgrade-cutover", "complete")
         print("[COMPLETE] Cutover finished. Run ANALYZE if not done, then point the application at the Target DB.")
     except Exception:
         if locked and not past_point_of_no_return:
             try:
                 unlock_source_writes(src_conn)
+                write_migration_state(args.state_file, "upgrade-cutover", "aborted_source_unlocked")
                 print("[INFO] Cutover aborted before teardown: source unlocked, replication left intact. Fix and retry.")
             except Exception as unlock_exc:  # noqa: BLE001
                 print(f"[ERROR] Could not unlock source automatically: {unlock_exc}. Run --mode rollback --confirm.", file=sys.stderr)
         elif past_point_of_no_return:
+            write_migration_state(args.state_file, "upgrade-cutover", "failed_after_teardown_started")
             print("[ERROR] Failed AFTER teardown started. Source stays LOCKED on purpose; inspect before unlocking.", file=sys.stderr)
+        else:
+            write_migration_state(args.state_file, "upgrade-cutover", "failed_before_lock")
         raise
 
 
 def run(args):
+    if args.dry_run:
+        if args.mode == "rollback" and not args.confirm:
+            raise RuntimeError("rollback drops all replication objects. Re-run with --confirm.")
+        if args.mode == "upgrade-cutover":
+            if not args.confirm:
+                raise RuntimeError("upgrade-cutover is destructive (drops replication). Re-run with --confirm.")
+            if not args.lock_source and not args.allow_unlocked_cutover:
+                raise RuntimeError(
+                    "Refusing to cut over with a writable source: use --lock-source or --allow-unlocked-cutover."
+                )
+
+        actions = {
+            "precheck": "Connect read-only and validate source/target compatibility.",
+            "setup-replication": "Create publications and subscriptions; optionally sync schema and sequences.",
+            "postcheck": "Inspect subscription, slot, apply-worker, and lag health.",
+            "verify-parity": "Read source and target and compare full table counts/checksums.",
+            "upgrade-cutover": "Lock source, verify exact parity, sync sequences, then tear down replication.",
+            "rollback": "Drop orchestrator subscriptions, publications, slots, and reset the read-only source setting.",
+        }
+        print("[DRY-RUN] No database connections or changes will be made.")
+        print(f"[DRY-RUN] Mode: {args.mode}")
+        print(f"[DRY-RUN] Planned action: {actions[args.mode]}")
+        if args.mode == "upgrade-cutover":
+            print(f"[DRY-RUN] Source lock: {'enabled' if args.lock_source else 'disabled'}")
+            print("[DRY-RUN] Cutover parity: exact (sampling is not permitted)")
+        return
+
     src_uri = require_env("SOURCE_DB_URI")
     tgt_uri = os.environ.get("TARGET_DB_URI")
     sub_src_uri = os.environ.get("SUBSCRIPTION_SOURCE_URI", src_uri)
@@ -221,7 +263,8 @@ def run(args):
 
 
 def main(argv=None):
-    sys.stdout.reconfigure(line_buffering=True)  # keep CI logs ordered and live
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)  # keep CI logs ordered and live
     args = build_parser().parse_args(argv)
     try:
         run(args)
