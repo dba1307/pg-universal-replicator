@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from checks import has_valid_replica_identity, parse_os_arch, verify_schema_drift
+from checks import collect_object_inventory, has_valid_replica_identity, parse_os_arch, verify_schema_drift
 from seeding.pgbackrest_seed import parse_stanza_info, restore_command
 
 DEBIAN = "PostgreSQL 13.14 (Debian 13.14-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc, 64-bit"
@@ -26,6 +26,29 @@ class ReplicaIdentityTests(unittest.TestCase):
 
     def test_nothing_replica_identity_is_not_valid(self):
         self.assertFalse(has_valid_replica_identity(False, "n"))
+
+
+class ObjectInventoryTests(unittest.TestCase):
+    def test_collects_special_object_categories(self):
+        cursor = mock.MagicMock()
+        cursor.__enter__.return_value = cursor
+        cursor.fetchall.side_effect = [
+            [("12",), ("13",)],
+            [("public", "scratch", "r", "u"), ("public", "orders_mv", "m", "p"), ("public", "remote", "f", "p")],
+            [("app_reader",), ("app_writer",)],
+            [("public", "users", "app_reader", "SELECT", True)],
+        ]
+        connection = mock.MagicMock()
+        connection.cursor.return_value = cursor
+
+        inventory = collect_object_inventory(connection)
+
+        self.assertEqual(inventory["large_objects"], ["12", "13"])
+        self.assertEqual(inventory["unlogged_tables"], ["public.scratch"])
+        self.assertEqual(inventory["materialized_views"], ["public.orders_mv"])
+        self.assertEqual(inventory["foreign_tables"], ["public.remote"])
+        self.assertEqual(inventory["roles"], ["app_reader", "app_writer"])
+        self.assertEqual(inventory["grants"][0]["role"], "app_reader")
 
 
 class SchemaDriftTests(unittest.TestCase):

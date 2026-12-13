@@ -400,6 +400,7 @@ def run_prechecks(
         "has_partitions": has_partitions,
         "cross_os_warning": cross_os_warning,
         "total_db_bytes": total_db_bytes,
+        "object_inventory": collect_object_inventory(src_conn),
     }
 
 
@@ -427,6 +428,82 @@ WHERE c.relkind IN ('r', 'p')
   AND n.nspname NOT LIKE 'pg\\_toast%'
 ORDER BY n.nspname, c.relname, a.attnum;
 """
+
+
+def collect_object_inventory(src_conn):
+    """Collects objects that logical replication does not migrate or requires separate handling."""
+    inventory = {
+        "large_objects": [],
+        "unlogged_tables": [],
+        "materialized_views": [],
+        "foreign_tables": [],
+        "roles": [],
+        "grants": [],
+    }
+    with src_conn.cursor() as cur:
+        cur.execute("SELECT oid::text FROM pg_largeobject_metadata ORDER BY oid;")
+        inventory["large_objects"] = [row[0] for row in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname, c.relkind, c.relpersistence
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+              AND (
+                  c.relkind = 'm'
+                  OR c.relkind = 'f'
+                  OR (c.relkind IN ('r', 'p') AND c.relpersistence = 'u')
+              )
+            ORDER BY n.nspname, c.relname;
+            """
+        )
+        for schema, table, relkind, persistence in cur.fetchall():
+            if relkind == "m":
+                inventory["materialized_views"].append(f"{schema}.{table}")
+            elif relkind == "f":
+                inventory["foreign_tables"].append(f"{schema}.{table}")
+            elif persistence == "u":
+                inventory["unlogged_tables"].append(f"{schema}.{table}")
+
+        cur.execute(
+            """
+            SELECT rolname
+            FROM pg_roles
+            WHERE rolname !~ '^(pg_|rds_|cloudsql_|azure_)'
+              AND rolname <> 'postgres'
+            ORDER BY rolname;
+            """
+        )
+        inventory["roles"] = [row[0] for row in cur.fetchall()]
+
+        cur.execute(
+            """
+            SELECT n.nspname, c.relname, r.rolname, acl.privilege_type,
+                   acl.is_grantable
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN LATERAL aclexplode(c.relacl) acl
+            LEFT JOIN pg_roles r ON r.oid = acl.grantee
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_toast%'
+              AND c.relacl IS NOT NULL
+            ORDER BY n.nspname, c.relname, r.rolname, acl.privilege_type;
+            """
+        )
+        inventory["grants"] = [
+            {
+                "schema": schema,
+                "table": table,
+                "role": role or "PUBLIC",
+                "privilege": privilege,
+                "grantable": grantable,
+            }
+            for schema, table, role, privilege, grantable in cur.fetchall()
+        ]
+    return inventory
 
 
 def verify_schema_drift(src_conn, tgt_conn):
