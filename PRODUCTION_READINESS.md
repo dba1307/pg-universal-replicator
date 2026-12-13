@@ -29,10 +29,15 @@ It remains a *release candidate pending production-volume and managed-provider r
 - [x] Sequence synchronization
 - [x] GitHub Actions unit and E2E CI
 - [x] Mermaid migration workflow documentation
+- [x] Full schema object inventory for indexes, constraints, foreign keys, triggers, functions, views, sequences, and extensions
+- [x] Source/target migration manifest export
+- [x] Large-table dedicated seeding plan
+- [x] pgBackRest restore-target validation
+- [x] Source write-change verification
+- [x] PR-driven CI and manual migration workflow
 
 ### Pending implementation
 
-- [ ] Full schema object inventory for indexes, constraints, foreign keys, triggers, functions, views, and grants
 - [ ] Automatic role/grant migration or strict target ACL verification
 - [ ] Large-object migration workflow
 - [ ] Standalone and cyclic/descending sequence verification
@@ -57,6 +62,16 @@ It remains a *release candidate pending production-volume and managed-provider r
 - [ ] WAL retention and slot disk-exhaustion rehearsal
 - [ ] Long-running initial-copy rehearsal
 - [ ] Production approval and required-review configuration
+
+### PR-driven operation model
+
+- [x] Pull requests remain the change approval and code review boundary.
+- [x] Unit and E2E CI checks block unvalidated code changes.
+- [x] Destructive migration operations require explicit CLI confirmation.
+- [x] Source locking is required for cutover.
+- [ ] Production database environment requires required reviewers.
+- [ ] A migration run must require separate operator approval outside PR merge.
+- [ ] CI success must not trigger automatic cutover or data migration.
 
 ## Blocking defects found and fixed
 | # | Defect | Effect | Fix |
@@ -86,8 +101,8 @@ It remains a *release candidate pending production-volume and managed-provider r
 Capacity guardrails (senders, slots incl. table-sync, target workers), replica-identity and large-object checks,
 collation/role/trigger warnings, clean-state check, `--confirm` gates, auto-unlock on pre-teardown failure,
 schema-sync safety (single transaction, refuses non-empty target), notifier that cannot fail a job, `ci.yml`,
-Dockerfile, `.env.example`, runbook, object inventory, write-fencing checks, migration state/audit,
-46 unit tests, and expanded cutover/recovery coverage.
+Dockerfile, `.env.example`, runbook, object inventory, full schema inventory, write-fencing checks,
+seeding plan, pgBackRest restore-target validation, migration state/audit, and expanded cutover/recovery coverage.
 
 ## Still required before production (not something code alone can fix)
 1. Complete a full rehearsal on a production-sized copy.
