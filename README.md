@@ -21,7 +21,7 @@ user-controlled cutover, for self-hosted and managed (RDS, Cloud SQL, Azure) ser
 ## Safety switches
 | Action | Required flag |
 |---|---|
-| `upgrade-cutover` | `--confirm` and (`--lock-source` or `--allow-unlocked-cutover`) |
+| `upgrade-cutover` | `--confirm` and `--lock-source` |
 | `rollback` | `--confirm` |
 | `make cutover` / `make rollback` | `CONFIRM=yes` (cutover also `LOCK_FLAG="--lock-source"`) |
 

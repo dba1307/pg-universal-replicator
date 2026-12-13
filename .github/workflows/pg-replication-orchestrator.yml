@@ -160,7 +160,7 @@ jobs:
           if [ -n "$IN_ORIGIN_LSN" ]; then ARGS+=(--origin-lsn "$IN_ORIGIN_LSN"); fi
           if [ "$IN_MODE" == "upgrade-cutover" ]; then
             ARGS+=(--confirm)
-            if [ "$IN_LOCK" == "true" ]; then ARGS+=(--lock-source); else ARGS+=(--allow-unlocked-cutover); fi
+            if [ "$IN_LOCK" == "true" ]; then ARGS+=(--lock-source); fi
           fi
           if [ "$IN_MODE" == "rollback" ]; then ARGS+=(--confirm); fi
           python3 src/main.py "${ARGS[@]}"
