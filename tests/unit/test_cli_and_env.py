@@ -195,6 +195,22 @@ class SourceWriteFenceTests(unittest.TestCase):
                 replicator.verify_no_source_changes(mock.Mock(), 100)
 
 
+class SeedingPlanTests(unittest.TestCase):
+    def test_separates_small_and_large_tables(self):
+        import main
+        report = {
+            "standard_tables": [("public", "users", 10, False)],
+            "large_tables": [
+                ("public", "orders", 100 * 1024**3, False),
+                ("public", "events", 200 * 1024**3, True),
+            ],
+        }
+        plan = main.build_seeding_plan(report, concurrency=2)
+        self.assertEqual(len(plan["small_tables"]), 1)
+        self.assertEqual(len(plan["large_table_channels"]), 2)
+        self.assertTrue(all(channel["logical_catchup"] for channel in plan["large_table_channels"]))
+
+
 class DryRunTests(unittest.TestCase):
     def test_dry_run_requires_no_database_environment(self):
         import main
