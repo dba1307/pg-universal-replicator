@@ -35,42 +35,45 @@ or connection strings are written.
 ## Workflow
 
 ```mermaid
-flowchart LR
-    Start([Start]) --> Precheck{Prechecks pass?}
+flowchart TB
+    Start(["Migration started"]) --> Precheck{"Prechecks pass?"}
 
-    subgraph Preparation
-        Precheck -->|Yes| Freeze[Freeze DDL]
-        Freeze --> Create[Create publications and slots]
-        Create --> Copy[Run initial copy]
-        Copy --> Catchup[Wait for catch-up]
-        Catchup --> Ready{Replication ready?}
+    subgraph Preparation["1. Preparation"]
+        Precheck -->|"Yes"| Freeze["Freeze DDL"]
+        Freeze --> Create["Create publications and replication slots"]
+        Create --> Copy[/"Run initial copy"/]
+        Copy --> Catchup["Wait for source and target to catch up"]
+        Catchup --> Ready{"Replication ready?"}
+        Ready -->|"No"| Diagnose["Diagnose subscription or slot health"]
+        Diagnose --> Catchup
     end
 
-    Ready -->|No| Diagnose[Diagnose replication]
-    Diagnose --> Copy
+    Ready -->|"Yes"| Window["2. Begin cutover window"]
 
-    subgraph Cutover
-        Ready -->|Yes| Drain[Drain application]
-        Drain --> Lock[(Lock source database)]
-        Lock --> Lag{Lag is zero?}
-        Lag -->|No| Wait[Continue waiting]
+    subgraph Cutover["3. Cutover"]
+        Window --> Drain["Drain application connections"]
+        Drain --> Lock[("Lock source database")]
+        Lock --> Lag{"Lag is zero?"}
+        Lag -->|"No"| Wait["Continue waiting"]
         Wait --> Lag
-        Lag -->|Yes| Parity{Exact parity passes?}
-        Parity -->|No| Unlock[Unlock source]
-        Unlock --> Retry[Fix issue and retry]
+        Lag -->|"Yes"| Parity{"Exact row and checksum parity?"}
+        Parity -->|"No"| Unlock["Unlock source"]
+        Unlock --> Retry["Fix mismatch and retry"]
         Retry --> Drain
-        Parity -->|Yes| Sequence[Sync sequences]
-        Sequence --> Teardown[Drop subscriptions, publications, and slots]
+        Parity -->|"Yes"| Sequence["Sync sequence values"]
+        Sequence --> Teardown[/"Remove replication objects"/]
     end
 
-    Teardown --> Complete([Cutover complete])
-    Complete --> Repoint[Repoint application]
-    Repoint --> Target[(Write to target)]
+    subgraph Completion["4. Completion"]
+        Teardown --> Complete(["Cutover complete"])
+        Complete --> Repoint["Repoint application to target"]
+        Repoint --> Target[("Target database")]
+    end
 
-    Teardown -->|Failure| Locked([Keep source locked])
-    Locked --> Recover[Investigate and recover manually]
+    Teardown -.->|"Failure"| Locked(["Source remains locked"])
+    Locked --> Recover["Investigate teardown state manually"]
 
-    Precheck -->|No| Stop([Stop migration])
+    Precheck -->|"No"| Stop(["Stop migration"])
 ```
 
 1. `make precheck` – audit source/target.
