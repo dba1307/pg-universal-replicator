@@ -1,10 +1,11 @@
 import argparse
+import json
 import os
 import sys
 import traceback
 from contextlib import ExitStack
 
-from checks import run_postchecks, run_prechecks, verify_schema_drift
+from checks import compare_object_inventories, run_postchecks, run_prechecks, verify_schema_drift
 from db import connect
 from replicator import (
     assert_clean_state,
@@ -56,7 +57,32 @@ def build_parser():
                    help="optional JSON Lines file for migration audit events")
     p.add_argument("--resume-cutover", action="store_true",
                    help="resume an interrupted cutover after confirming persisted recovery state")
+    p.add_argument("--manifest-file", default=os.environ.get("MIGRATION_MANIFEST_FILE"),
+                   help="optional JSON file containing source/target object inventory and findings")
     return p
+
+
+def write_manifest(path, manifest):
+    if not path:
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = __import__("tempfile").mkstemp(prefix=".migration-manifest-", dir=directory, text=True)
+    try:
+        os.chmod(temp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def require_env(name):
@@ -270,6 +296,10 @@ def run(args):
                     size_threshold=threshold_bytes,
                     guardrails=args.mode == "precheck",
                 )
+                if tgt_conn:
+                    manifest = compare_object_inventories(src_conn, tgt_conn)
+                    write_manifest(args.manifest_file, manifest)
+                    print(f"[DRY-RUN] Migration manifest findings: {len(manifest['findings'])}")
             print(f"[DRY-RUN] Replication-ready tables: {len(report['standard_tables']) + len(report['large_tables'])}")
             print("[DRY-RUN] Table primary-key and replica-identity validation passed.")
         return
@@ -302,6 +332,10 @@ def run(args):
             if args.seeding == "pgbackrest-pitr":
                 validate_pgbackrest_compatibility(src_conn, args.pgbackrest_stanza, args.target_pgdata)
             print_prechecks(report)
+            if tgt_conn:
+                manifest = compare_object_inventories(src_conn, tgt_conn)
+                write_manifest(args.manifest_file, manifest)
+                print(f"[INFO] Migration manifest findings: {len(manifest['findings'])}")
         elif args.mode == "setup-replication":
             if args.seeding == "logical-copy":
                 logical_setup(args, src_conn, tgt_conn, src_uri, tgt_uri, sub_src_uri, threshold_bytes)

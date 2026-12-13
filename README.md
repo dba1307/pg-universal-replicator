@@ -39,6 +39,10 @@ Use `--audit-log /secure/path/migration-audit.jsonl` (or set `MIGRATION_AUDIT_LO
 timestamped, JSON Lines audit events for cutover start, completion, and failure. Audit records contain no
 database credentials or connection strings.
 
+Use `--manifest-file /secure/path/migration-manifest.json` (or set `MIGRATION_MANIFEST_FILE`) to write
+the source/target object comparison. The manifest identifies missing target extensions, roles, sequences,
+views, triggers, functions, grants, and objects that require separate migration.
+
 Migration state also records a unique run ID and a bounded stage history. Audit events reuse the same run ID,
 allowing state and audit records to be correlated without storing database credentials.
 
