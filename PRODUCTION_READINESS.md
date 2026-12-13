@@ -2,8 +2,61 @@
 
 **Verdict (original upload): NOT production ready.** The first run of `setup-replication` or `upgrade-cutover`
 would have crashed, and several paths could cause data loss or duplicate IDs.
-**After the changes below:** the logical-copy path has passed unit tests and the PostgreSQL 13-to-17 Docker
-E2E migration test. It remains a *release candidate pending a rehearsal on a production-sized copy*.
+**After the implemented changes:** the logical-copy path has passed unit tests and the PostgreSQL 13-to-17
+Docker E2E migration test. It includes cutover locking, source-write detection, schema-drift checks,
+teardown reconciliation, migration recovery state, audit events, and special-object inventory.
+It remains a *release candidate pending production-volume and managed-provider rehearsals*.
+
+## Production checklist
+
+### Implemented
+
+- [x] Unit test suite and lint
+- [x] PostgreSQL 13-to-17 Docker E2E migration test
+- [x] Logical replication setup and cutover commands
+- [x] Source database lock and application-session termination
+- [x] Source write-change detection during cutover
+- [x] Exact row-count and checksum parity verification
+- [x] Schema drift detection before cutover
+- [x] Replica identity FULL/INDEX support
+- [x] Partial setup automatic cleanup
+- [x] Teardown reconciliation and remaining-object verification
+- [x] Cutover recovery state and `--resume-cutover`
+- [x] Private migration state and audit JSON Lines files
+- [x] Migration run IDs and stage history
+- [x] Dry-run validation for precheck, setup, and parity modes
+- [x] Large-object, unlogged-table, materialized-view, foreign-table, role, and grant inventory
+- [x] Sequence synchronization
+- [x] GitHub Actions unit and E2E CI
+- [x] Mermaid migration workflow documentation
+
+### Pending implementation
+
+- [ ] Full schema object inventory for indexes, constraints, foreign keys, triggers, functions, views, and grants
+- [ ] Automatic role/grant migration or strict target ACL verification
+- [ ] Large-object migration workflow
+- [ ] Standalone and cyclic/descending sequence verification
+- [ ] Partial teardown staged resume
+- [ ] Metrics endpoint and structured operational logging
+- [ ] Centralized audit storage and alert integration
+- [ ] External firewall/proxy/IAM/application write fencing verification
+- [ ] AWS RDS provider validation
+- [ ] Cloud SQL provider validation
+- [ ] Azure PostgreSQL provider validation
+- [ ] Live pgBackRest restore/PITR validation
+- [ ] Cloud snapshot/clone restore validation
+
+### Pending operator and production validation
+
+- [ ] Production-volume multi-TB rehearsal
+- [ ] Network interruption and subscription restart rehearsal
+- [ ] Partial setup and teardown failure rehearsal
+- [ ] Reverse-cutover and application rollback rehearsal
+- [ ] Managed-provider migration rehearsal
+- [ ] DDL freeze and schema drift rehearsal
+- [ ] WAL retention and slot disk-exhaustion rehearsal
+- [ ] Long-running initial-copy rehearsal
+- [ ] Production approval and required-review configuration
 
 ## Blocking defects found and fixed
 | # | Defect | Effect | Fix |
@@ -33,14 +86,14 @@ E2E migration test. It remains a *release candidate pending a rehearsal on a pro
 Capacity guardrails (senders, slots incl. table-sync, target workers), replica-identity and large-object checks,
 collation/role/trigger warnings, clean-state check, `--confirm` gates, auto-unlock on pre-teardown failure,
 schema-sync safety (single transaction, refuses non-empty target), notifier that cannot fail a job, `ci.yml`,
-Dockerfile, `.env.example`, runbook, 41 unit tests (including cutover ordering, lock-failure, schema-drift,
-and teardown-reconciliation coverage).
+Dockerfile, `.env.example`, runbook, object inventory, write-fencing checks, migration state/audit,
+46 unit tests, and expanded cutover/recovery coverage.
 
 ## Still required before production (not something code alone can fix)
-1. **Complete a full rehearsal on a production-sized copy.** The Docker E2E test covers PostgreSQL 13-to-17
-   logical replication and cutover, but does not replace production-volume testing.
-2. Verify pgBackRest (`--type=lsn`, JSON layout) and cloud helpers against real systems; the physical modes remain experimental.
-3. Roles/grants, DDL freeze, large objects, planner statistics and reverse-replication/rollback are operator tasks (see RUNBOOK).
-4. Structured logging/metrics are not implemented; add them for production audit and monitoring.
-5. Choose a license and add `CODEOWNERS`/branch protection; configure required reviewers on the `production-database` environment.
-6. The cloud package pins in `requirements-cloud.txt` were not verified.
+1. Complete a full rehearsal on a production-sized copy.
+2. Verify pgBackRest (`--type=lsn`, JSON layout) and cloud helpers against real systems.
+3. Complete managed-provider, role/grant, large-object, DDL, and reverse-replication rehearsals.
+4. Add structured metrics, centralized audit storage, and alert integration.
+5. Choose a license and add `CODEOWNERS`/branch protection.
+6. Configure required reviewers on the `production-database` environment.
+7. Verify the cloud package pins in `requirements-cloud.txt`.

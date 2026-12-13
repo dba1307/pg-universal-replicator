@@ -48,6 +48,37 @@ When `--state-file` is used, interrupted cutover stages are validated before ret
 - Re-running during an active cutover stage requires `--resume-cutover`.
 - A source unlocked after pre-teardown failure can be retried normally.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Source["Source PostgreSQL"]
+        App[("Application")]
+        SourceDB[("Source database")]
+        App -->|"Read/write"| SourceDB
+    end
+
+    subgraph Orchestrator["Migration orchestrator"]
+        Precheck["Prechecks"]
+        State[("Migration state")]
+        Audit[("Audit log")]
+        Precheck --> State
+        Precheck --> Audit
+    end
+
+    subgraph Target["Target PostgreSQL"]
+        TargetDB[("Target database")]
+        AppTarget[("Application after cutover")]
+        TargetDB --> AppTarget
+    end
+
+    SourceDB -->|"Catalog and WAL"| Precheck
+    SourceDB -->|"Logical replication"| TargetDB
+    Precheck -->|"Schema and parity checks"| TargetDB
+    TargetDB -.->|"Postcutover telemetry"| Orchestrator
+    Orchestrator -.->|"Lock and cutoff"| SourceDB
+```
+
 ## Workflow
 
 ```mermaid

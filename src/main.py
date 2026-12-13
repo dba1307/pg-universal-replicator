@@ -75,6 +75,15 @@ def print_prechecks(report):
         f"[INFO] Partitioned Tables: {report['has_partitions']} | "
         f"Standard Tables: {len(report['standard_tables'])} | Large Tables: {len(report['large_tables'])}"
     )
+    inventory = report.get("object_inventory", {})
+    if inventory:
+        print(
+            "[INFO] Special objects: "
+            f"{len(inventory['large_objects'])} large object(s), "
+            f"{len(inventory['unlogged_tables'])} unlogged table(s), "
+            f"{len(inventory['materialized_views'])} materialized view(s), "
+            f"{len(inventory['foreign_tables'])} foreign table(s)"
+        )
 
 
 def physical_prepare(args, src_conn, threshold_bytes):
