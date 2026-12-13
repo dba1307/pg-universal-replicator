@@ -167,7 +167,7 @@ def lock_source_writes(src_conn, terminate_sessions: bool = True):
         if terminate_sessions:
             cur.execute(
                 """
-                SELECT pid, usename, application_name, pg_terminate_backend(pid)
+                SELECT pid, pg_terminate_backend(pid)
                 FROM pg_stat_activity
                 WHERE datname = current_database()
                   AND backend_type = 'client backend'
@@ -176,6 +176,12 @@ def lock_source_writes(src_conn, terminate_sessions: bool = True):
                 """
             )
             killed = cur.fetchall()
+            failed = [pid for pid, terminated in killed if not terminated]
+            if failed:
+                raise RuntimeError(
+                    f"Could not terminate source client session(s): {failed}. "
+                    "The source may still accept writes."
+                )
             print(f"[LOCKED] Terminated {len(killed)} existing client session(s) so they reconnect read-only.")
         else:
             print("[WARN] Existing sessions were NOT terminated; they can still write until they reconnect.")

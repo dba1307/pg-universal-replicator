@@ -37,9 +37,6 @@ def build_parser():
     p.add_argument("--sync-schema", action="store_true", help="logical-copy: pg_dump/psql the schema first")
     p.add_argument("--keep-owner-acl", action="store_true", help="schema sync keeps owners/GRANTs (roles must exist)")
     p.add_argument("--lock-source", action="store_true", help="cutover: make source read-only and terminate client sessions")
-    p.add_argument("--keep-sessions", action="store_true", help="with --lock-source: do not terminate existing sessions")
-    p.add_argument("--allow-unlocked-cutover", action="store_true",
-                   help="cutover without --lock-source (only if writes were stopped by other means)")
     p.add_argument("--confirm", action="store_true", help="required for destructive modes (upgrade-cutover, rollback)")
     p.add_argument("--reindex", action="store_true", help="cutover: REINDEX the target afterwards (blocking)")
     p.add_argument("--pgbackrest-stanza", default="main")
@@ -129,11 +126,8 @@ def logical_setup(args, src_conn, tgt_conn, src_uri, tgt_uri, sub_src_uri, thres
 def cutover(args, src_conn, tgt_conn, threshold_bytes):
     if not args.confirm:
         raise RuntimeError("upgrade-cutover is destructive (drops replication). Re-run with --confirm.")
-    if not args.lock_source and not args.allow_unlocked_cutover:
-        raise RuntimeError(
-            "Refusing to cut over with a writable source: parity and sequence values cannot be trusted. "
-            "Use --lock-source (recommended) or --allow-unlocked-cutover if writes are already stopped."
-        )
+    if not args.lock_source:
+        raise RuntimeError("Refusing to cut over with a writable source: re-run with --lock-source.")
 
     timeout = args.catchup_timeout if args.catchup_timeout is not None else 600
     locked = False
@@ -141,8 +135,9 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
     try:
         if args.lock_source:
             write_migration_state(args.state_file, "upgrade-cutover", "locking_source")
-            lock_source_writes(src_conn, terminate_sessions=not args.keep_sessions)
+            # Set before the lock call: it may fail after ALTER DATABASE changed source state.
             locked = True
+            lock_source_writes(src_conn, terminate_sessions=True)
 
         # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
         write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication")
@@ -190,10 +185,10 @@ def run(args):
         if args.mode == "upgrade-cutover":
             if not args.confirm:
                 raise RuntimeError("upgrade-cutover is destructive (drops replication). Re-run with --confirm.")
-            if not args.lock_source and not args.allow_unlocked_cutover:
-                raise RuntimeError(
-                    "Refusing to cut over with a writable source: use --lock-source or --allow-unlocked-cutover."
-                )
+            if not args.lock_source:
+                raise RuntimeError("Refusing to cut over with a writable source: use --lock-source.")
+        if args.mode == "setup-replication" and args.seeding != "logical-copy" and not args.seed_phase:
+            raise RuntimeError(f"--seeding {args.seeding} requires --seed-phase prepare|attach.")
 
         actions = {
             "precheck": "Connect read-only and validate source/target compatibility.",

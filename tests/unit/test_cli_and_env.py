@@ -102,6 +102,14 @@ class CutoverOrderingTests(unittest.TestCase):
         m["unlock_source_writes"].assert_called_once()
         m["teardown_upgrade_replication"].assert_not_called()
 
+    def test_lock_failure_attempts_to_unlock_source(self):
+        import main
+        from unittest import mock
+        m = self._patched(lock_source_writes=RuntimeError("lock partially failed"))
+        with self.assertRaises(RuntimeError):
+            main.cutover(self._args(), mock.Mock(), mock.Mock(), 1)
+        m["unlock_source_writes"].assert_called_once()
+
     def test_failure_after_teardown_keeps_source_locked(self):
         import main
         from unittest import mock
