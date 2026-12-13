@@ -43,6 +43,10 @@ Use `--manifest-file /secure/path/migration-manifest.json` (or set `MIGRATION_MA
 the source/target object comparison. The manifest identifies missing target extensions, roles, sequences,
 views, triggers, functions, grants, and objects that require separate migration.
 
+Use `--seeding-plan-file /secure/path/seeding-plan.json` (or set `SEEDING_PLAN_FILE`) to generate a
+large-database seeding plan. Small tables remain on the standard logical-copy channel. Tables above the
+configured threshold are assigned dedicated physical-seed plus logical-catch-up channels.
+
 Migration state also records a unique run ID and a bounded stage history. Audit events reuse the same run ID,
 allowing state and audit records to be correlated without storing database credentials.
 

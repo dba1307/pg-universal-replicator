@@ -59,7 +59,63 @@ def build_parser():
                    help="resume an interrupted cutover after confirming persisted recovery state")
     p.add_argument("--manifest-file", default=os.environ.get("MIGRATION_MANIFEST_FILE"),
                    help="optional JSON file containing source/target object inventory and findings")
+    p.add_argument("--seeding-plan-file", default=os.environ.get("SEEDING_PLAN_FILE"),
+                   help="optional JSON file containing the fast-seeding channel plan")
+    p.add_argument("--large-table-channel-concurrency", type=int, default=4,
+                   help="maximum large-table snapshot/replication channels prepared concurrently")
     return p
+
+
+def build_seeding_plan(report, concurrency=4):
+    """Separates small-table logical copy from large-table snapshot/PITR channels."""
+    small_tables = report["standard_tables"]
+    large_tables = report["large_tables"]
+    channel_count = min(concurrency, max(1, len(large_tables)))
+    return {
+        "small_tables": [
+            {"schema": schema, "table": table, "size_bytes": size}
+            for schema, table, size, _ in small_tables
+        ],
+        "large_table_channels": [
+            {
+                "channel": index + 1,
+                "schema": table[0],
+                "table": table[1],
+                "size_bytes": table[2],
+                "method": "physical_snapshot_or_pgbackrest",
+                "logical_catchup": True,
+            }
+            for index, table in enumerate(large_tables)
+        ],
+        "channel_count": channel_count,
+        "recommended_strategy": (
+            "Use a physical snapshot or pgBackRest restore for large tables, then attach dedicated "
+            "logical subscriptions for catch-up. Keep small tables on the standard logical channel."
+        ),
+    }
+
+
+def write_seeding_plan(path, plan):
+    if not path:
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = __import__("tempfile").mkstemp(prefix=".seeding-plan-", dir=directory, text=True)
+    try:
+        os.chmod(temp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(plan, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def write_manifest(path, manifest):
@@ -296,6 +352,12 @@ def run(args):
                     size_threshold=threshold_bytes,
                     guardrails=args.mode == "precheck",
                 )
+                plan = build_seeding_plan(report, args.large_table_channel_concurrency)
+                write_seeding_plan(args.seeding_plan_file, plan)
+                print(
+                    f"[DRY-RUN] Seeding plan: {len(plan['small_tables'])} small table(s), "
+                    f"{len(plan['large_table_channels'])} large-table channel(s)"
+                )
                 if tgt_conn:
                     manifest = compare_object_inventories(src_conn, tgt_conn)
                     write_manifest(args.manifest_file, manifest)
@@ -332,6 +394,12 @@ def run(args):
             if args.seeding == "pgbackrest-pitr":
                 validate_pgbackrest_compatibility(src_conn, args.pgbackrest_stanza, args.target_pgdata)
             print_prechecks(report)
+            plan = build_seeding_plan(report, args.large_table_channel_concurrency)
+            write_seeding_plan(args.seeding_plan_file, plan)
+            print(
+                f"[INFO] Seeding plan: {len(plan['small_tables'])} small table(s), "
+                f"{len(plan['large_table_channels'])} large-table channel(s)"
+            )
             if tgt_conn:
                 manifest = compare_object_inventories(src_conn, tgt_conn)
                 write_manifest(args.manifest_file, manifest)
