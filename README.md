@@ -33,6 +33,27 @@ For incident-safe operation, pass `--state-file /secure/path/migration-state.jso
 or connection strings are written.
 
 ## Workflow
+
+```mermaid
+flowchart TD
+    A[Precheck source and target] --> B[Create publications and subscriptions]
+    B --> C[Initial copy and catch-up]
+    C --> D[Analyze target and verify parity]
+    D --> E[Drain application and lock source]
+    E --> F[Wait for zero lag]
+    F --> G[Verify exact data parity]
+    G --> H[Sync sequences]
+    H --> I[Drop replication objects]
+    I --> J[Repoint application to target]
+
+    E -->|Cutover check fails| K[Unlock source]
+    K --> L[Fix issue and retry]
+    L --> D
+
+    I -->|Teardown fails| M[Keep source locked]
+    M --> N[Investigate and recover manually]
+```
+
 1. `make precheck` – audit source/target.
 2. `make replicate SYNC_FLAG="--sync-schema"` – create publications, subscriptions, initial copy.
 3. `make postcheck` – subscriptions ready, apply workers running, lag acceptable.
