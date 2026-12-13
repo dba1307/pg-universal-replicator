@@ -33,7 +33,7 @@ and WAL disk. A failed setup leaves objects behind: inspect, then `make rollback
    - For a durable audit trail, set `MIGRATION_STATE_FILE=/secure/path/migration-state.json`.
 2. `make cutover LOCK_FLAG="--lock-source" CONFIRM=yes`
    - locks source, terminates remaining client sessions, waits for 0 lag (default 600s, `--catchup-timeout`),
-     checks source/target table and column drift, row-count/checksum parity, syncs sequences
+     checks source/target table and column drift, source write activity, row-count/checksum parity, syncs sequences
      (aborts if any are unreadable/missing), and reconciles/drops replication.
    - Failure **before** teardown: source is unlocked automatically, replication stays; fix and re-run.
    - Failure **after** teardown starts: source stays locked on purpose; investigate before unlocking.

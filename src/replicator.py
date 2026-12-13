@@ -235,6 +235,28 @@ def verify_source_is_locked(src_conn):
             )
 
 
+def capture_source_change_counter(src_conn):
+    """Captures a lightweight source change marker for split-brain write detection."""
+    with src_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del), 0)
+            FROM pg_stat_user_tables;
+            """
+        )
+        return int(cur.fetchone()[0])
+
+
+def verify_no_source_changes(src_conn, previous_counter):
+    """Refuses cutover if user-table DML activity continues after locking."""
+    current = capture_source_change_counter(src_conn)
+    if current != previous_counter:
+        raise RuntimeError(
+            f"Source writes continued after locking "
+            f"(change counter {previous_counter} -> {current}); cutover aborted."
+        )
+
+
 def _drop_subscription(cur, sub_name: str):
     ident = sql.Identifier(sub_name)
     try:
