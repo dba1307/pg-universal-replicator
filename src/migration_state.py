@@ -1,7 +1,17 @@
 import json
 import os
 import tempfile
+import uuid
 from datetime import datetime, timezone
+
+
+def new_migration_run(mode: str, state_file: str = None):
+    """Creates a non-secret migration run identifier."""
+    if state_file:
+        existing = read_migration_state(state_file)
+        if existing and existing.get("run_id"):
+            return existing["run_id"]
+    return str(uuid.uuid4())
 
 
 def read_migration_state(path: str):
@@ -51,7 +61,7 @@ def validate_cutover_resume(path: str, resume_requested: bool):
         )
 
 
-def write_migration_state(path: str, mode: str, stage: str, details: dict = None):
+def write_migration_state(path: str, mode: str, stage: str, details: dict = None, run_id: str = None):
     """Atomically writes non-secret migration state for retries and incident review."""
     if not path:
         return
@@ -61,6 +71,14 @@ def write_migration_state(path: str, mode: str, stage: str, details: dict = None
         "stage": stage,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    if run_id:
+        payload["run_id"] = run_id
+    existing = read_migration_state(path)
+    if existing and existing.get("run_id") and not run_id:
+        payload["run_id"] = existing["run_id"]
+    history = existing.get("history", []) if existing else []
+    history = history + [{"stage": stage, "timestamp": payload["updated_at"]}]
+    payload["history"] = history[-100:]
     if details:
         payload["details"] = details
 
@@ -82,7 +100,7 @@ def write_migration_state(path: str, mode: str, stage: str, details: dict = None
         raise
 
 
-def append_audit_event(path: str, mode: str, event: str, details: dict = None):
+def append_audit_event(path: str, mode: str, event: str, details: dict = None, run_id: str = None):
     """Appends a JSON Lines audit record without credentials or connection strings."""
     if not path:
         return
@@ -92,6 +110,8 @@ def append_audit_event(path: str, mode: str, event: str, details: dict = None):
         "event": event,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    if run_id:
+        payload["run_id"] = run_id
     if details:
         payload["details"] = details
 

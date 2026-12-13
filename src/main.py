@@ -24,7 +24,7 @@ from schema_sync import reindex_database, sync_schema, sync_sequences
 from seeding.pgbackrest_seed import restore_command, validate_pgbackrest_compatibility
 from utils import max_lsn, redact, sub_for_pub
 from verify_parity import verify_data_parity
-from migration_state import append_audit_event, validate_cutover_resume, write_migration_state
+from migration_state import append_audit_event, new_migration_run, validate_cutover_resume, write_migration_state
 
 MODES = ["precheck", "setup-replication", "postcheck", "verify-parity", "upgrade-cutover", "rollback"]
 
@@ -145,14 +145,15 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
     if not args.lock_source:
         raise RuntimeError("Refusing to cut over with a writable source: re-run with --lock-source.")
     validate_cutover_resume(args.state_file, args.resume_cutover)
+    run_id = new_migration_run("upgrade-cutover", args.state_file)
 
     timeout = args.catchup_timeout if args.catchup_timeout is not None else 600
     locked = False
     past_point_of_no_return = False
     try:
         if args.lock_source:
-            write_migration_state(args.state_file, "upgrade-cutover", "locking_source")
-            append_audit_event(args.audit_log, "upgrade-cutover", "lock_started")
+            write_migration_state(args.state_file, "upgrade-cutover", "locking_source", run_id=run_id)
+            append_audit_event(args.audit_log, "upgrade-cutover", "lock_started", run_id=run_id)
             # Set before the lock call: it may fail after ALTER DATABASE changed source state.
             locked = True
             lock_source_writes(src_conn, terminate_sessions=True)
@@ -160,50 +161,51 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
             source_change_counter = capture_source_change_counter(src_conn)
 
         # 0 lag + exact row-count/checksum parity, evaluated AFTER writes stopped.
-        write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication")
+        write_migration_state(args.state_file, "upgrade-cutover", "waiting_for_replication", run_id=run_id)
         run_postchecks(src_conn, tgt_conn, max_allowed_lag_bytes=0, timeout_s=timeout)
-        write_migration_state(args.state_file, "upgrade-cutover", "running_prechecks")
+        write_migration_state(args.state_file, "upgrade-cutover", "running_prechecks", run_id=run_id)
         report = run_prechecks(
             src_conn, tgt_conn, seeding_method=args.seeding, size_threshold=threshold_bytes, guardrails=False
         )
         verify_schema_drift(src_conn, tgt_conn)
         verify_no_source_changes(src_conn, source_change_counter)
-        write_migration_state(args.state_file, "upgrade-cutover", "verifying_exact_parity")
+        write_migration_state(args.state_file, "upgrade-cutover", "verifying_exact_parity", run_id=run_id)
         verify_data_parity(
             src_conn, tgt_conn, report["standard_tables"] + report["large_tables"],
             large_table_sample_rows=None, size_threshold=threshold_bytes,
         )
         verify_no_source_changes(src_conn, source_change_counter)
-        write_migration_state(args.state_file, "upgrade-cutover", "syncing_sequences")
+        write_migration_state(args.state_file, "upgrade-cutover", "syncing_sequences", run_id=run_id)
         sync_sequences(src_conn, tgt_conn, buffer=0, strict=True)
 
-        write_migration_state(args.state_file, "upgrade-cutover", "tearing_down_replication")
+        write_migration_state(args.state_file, "upgrade-cutover", "tearing_down_replication", run_id=run_id)
         past_point_of_no_return = True
         teardown_upgrade_replication(src_conn, tgt_conn)
         physical = args.seeding != "logical-copy"
         if args.reindex or (physical and report["cross_os_warning"]):
             reindex_database(tgt_conn)
-        write_migration_state(args.state_file, "upgrade-cutover", "complete")
-        append_audit_event(args.audit_log, "upgrade-cutover", "cutover_complete")
+        write_migration_state(args.state_file, "upgrade-cutover", "complete", run_id=run_id)
+        append_audit_event(args.audit_log, "upgrade-cutover", "cutover_complete", run_id=run_id)
         print("[COMPLETE] Cutover finished. Run ANALYZE if not done, then point the application at the Target DB.")
     except Exception:
         if locked and not past_point_of_no_return:
             try:
                 unlock_source_writes(src_conn)
-                write_migration_state(args.state_file, "upgrade-cutover", "aborted_source_unlocked")
+                write_migration_state(args.state_file, "upgrade-cutover", "aborted_source_unlocked", run_id=run_id)
                 print("[INFO] Cutover aborted before teardown: source unlocked, replication left intact. Fix and retry.")
             except Exception as unlock_exc:  # noqa: BLE001
                 print(f"[ERROR] Could not unlock source automatically: {unlock_exc}. Run --mode rollback --confirm.", file=sys.stderr)
         elif past_point_of_no_return:
-            write_migration_state(args.state_file, "upgrade-cutover", "failed_after_teardown_started")
+            write_migration_state(args.state_file, "upgrade-cutover", "failed_after_teardown_started", run_id=run_id)
             print("[ERROR] Failed AFTER teardown started. Source stays LOCKED on purpose; inspect before unlocking.", file=sys.stderr)
         else:
-            write_migration_state(args.state_file, "upgrade-cutover", "failed_before_lock")
+            write_migration_state(args.state_file, "upgrade-cutover", "failed_before_lock", run_id=run_id)
         append_audit_event(
             args.audit_log,
             "upgrade-cutover",
             "cutover_failed",
             {"stage": "pre_teardown" if not past_point_of_no_return else "post_teardown"},
+            run_id=run_id,
         )
         raise
 

@@ -39,6 +39,9 @@ Use `--audit-log /secure/path/migration-audit.jsonl` (or set `MIGRATION_AUDIT_LO
 timestamped, JSON Lines audit events for cutover start, completion, and failure. Audit records contain no
 database credentials or connection strings.
 
+Migration state also records a unique run ID and a bounded stage history. Audit events reuse the same run ID,
+allowing state and audit records to be correlated without storing database credentials.
+
 When `--state-file` is used, interrupted cutover stages are validated before retry:
 
 - Completed or post-teardown failures are not repeated automatically.
