@@ -32,6 +32,10 @@ For incident-safe operation, pass `--state-file /secure/path/migration-state.jso
 `MIGRATION_STATE_FILE`). The tool atomically records cutover stages and failure state in JSON; no credentials
 or connection strings are written.
 
+Use `--audit-log /secure/path/migration-audit.jsonl` (or set `MIGRATION_AUDIT_LOG`) to append
+timestamped, JSON Lines audit events for cutover start, completion, and failure. Audit records contain no
+database credentials or connection strings.
+
 ## Workflow
 
 ```mermaid

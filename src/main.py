@@ -22,7 +22,7 @@ from schema_sync import reindex_database, sync_schema, sync_sequences
 from seeding.pgbackrest_seed import restore_command, validate_pgbackrest_compatibility
 from utils import max_lsn, redact, sub_for_pub
 from verify_parity import verify_data_parity
-from migration_state import write_migration_state
+from migration_state import append_audit_event, write_migration_state
 
 MODES = ["precheck", "setup-replication", "postcheck", "verify-parity", "upgrade-cutover", "rollback"]
 
@@ -50,6 +50,8 @@ def build_parser():
     p.add_argument("--dry-run", action="store_true", help="validate arguments and print the action plan without database changes")
     p.add_argument("--state-file", default=os.environ.get("MIGRATION_STATE_FILE"),
                    help="optional JSON file used to persist cutover stage state")
+    p.add_argument("--audit-log", default=os.environ.get("MIGRATION_AUDIT_LOG"),
+                   help="optional JSON Lines file for migration audit events")
     return p
 
 
@@ -136,6 +138,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
     try:
         if args.lock_source:
             write_migration_state(args.state_file, "upgrade-cutover", "locking_source")
+            append_audit_event(args.audit_log, "upgrade-cutover", "lock_started")
             # Set before the lock call: it may fail after ALTER DATABASE changed source state.
             locked = True
             lock_source_writes(src_conn, terminate_sessions=True)
@@ -163,6 +166,7 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
         if args.reindex or (physical and report["cross_os_warning"]):
             reindex_database(tgt_conn)
         write_migration_state(args.state_file, "upgrade-cutover", "complete")
+        append_audit_event(args.audit_log, "upgrade-cutover", "cutover_complete")
         print("[COMPLETE] Cutover finished. Run ANALYZE if not done, then point the application at the Target DB.")
     except Exception:
         if locked and not past_point_of_no_return:
@@ -177,6 +181,12 @@ def cutover(args, src_conn, tgt_conn, threshold_bytes):
             print("[ERROR] Failed AFTER teardown started. Source stays LOCKED on purpose; inspect before unlocking.", file=sys.stderr)
         else:
             write_migration_state(args.state_file, "upgrade-cutover", "failed_before_lock")
+        append_audit_event(
+            args.audit_log,
+            "upgrade-cutover",
+            "cutover_failed",
+            {"stage": "pre_teardown" if not past_point_of_no_return else "post_teardown"},
+        )
         raise
 
 

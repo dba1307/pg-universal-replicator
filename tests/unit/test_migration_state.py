@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "src"))
 
-from migration_state import write_migration_state
+from migration_state import append_audit_event, write_migration_state
 
 
 class MigrationStateTests(unittest.TestCase):
@@ -25,6 +25,18 @@ class MigrationStateTests(unittest.TestCase):
 
     def test_no_op_without_path(self):
         write_migration_state(None, "upgrade-cutover", "complete")
+
+    def test_appends_private_json_lines_audit_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "audit.jsonl")
+            append_audit_event(path, "upgrade-cutover", "lock_started")
+            append_audit_event(path, "upgrade-cutover", "cutover_complete")
+
+            with open(path, "r", encoding="utf-8") as handle:
+                lines = [json.loads(line) for line in handle if line.strip()]
+
+            self.assertEqual([line["event"] for line in lines], ["lock_started", "cutover_complete"])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
