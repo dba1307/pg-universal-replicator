@@ -82,7 +82,14 @@ def print_prechecks(report):
             f"{len(inventory['large_objects'])} large object(s), "
             f"{len(inventory['unlogged_tables'])} unlogged table(s), "
             f"{len(inventory['materialized_views'])} materialized view(s), "
-            f"{len(inventory['foreign_tables'])} foreign table(s)"
+            f"{len(inventory['foreign_tables'])} foreign table(s), "
+            f"{len(inventory['indexes'])} index(es), "
+            f"{len(inventory['constraints'])} constraint(s), "
+            f"{len(inventory['triggers'])} trigger(s), "
+            f"{len(inventory['functions'])} function(s), "
+            f"{len(inventory['views'])} view(s), "
+            f"{len(inventory['sequences'])} sequence(s), "
+            f"{len(inventory['extensions'])} extension(s)"
         )
 
 
