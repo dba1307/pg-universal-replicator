@@ -13,7 +13,7 @@ from checks import (
     parse_os_arch,
     verify_schema_drift,
 )
-from seeding.pgbackrest_seed import parse_stanza_info, restore_command
+from seeding.pgbackrest_seed import parse_stanza_info, restore_command, validate_restore_target
 
 DEBIAN = "PostgreSQL 13.14 (Debian 13.14-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc, 64-bit"
 ALPINE = "PostgreSQL 16.2 on aarch64-unknown-linux-musl, compiled by gcc, 64-bit"
@@ -194,6 +194,32 @@ class PgBackRestTests(unittest.TestCase):
         self.assertIn("--type=lsn", cmd)
         self.assertIn("--target=0/1A", cmd)
         self.assertEqual(cmd[-1], "restore")
+
+
+class RestoreTargetTests(unittest.TestCase):
+    def test_relative_pgdata_is_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "absolute"):
+            validate_restore_target("0/1A", "pgdata")
+
+    def test_invalid_lsn_is_rejected(self):
+        with self.assertRaises(ValueError):
+            validate_restore_target("not-an-lsn", "/pgdata")
+
+    def test_running_postgres_is_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as pgdata:
+            with open(os.path.join(pgdata, "postmaster.pid"), "w", encoding="utf-8") as handle:
+                handle.write("123\n")
+            with self.assertRaisesRegex(RuntimeError, "running"):
+                validate_restore_target("0/1A", pgdata)
+
+    def test_nonempty_pgdata_is_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as pgdata:
+            with open(os.path.join(pgdata, "PG_VERSION"), "w", encoding="utf-8") as handle:
+                handle.write("17\n")
+            with self.assertRaisesRegex(RuntimeError, "not empty"):
+                validate_restore_target("0/1A", pgdata)
 
 
 if __name__ == "__main__":

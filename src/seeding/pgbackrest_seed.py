@@ -81,6 +81,21 @@ def validate_pgbackrest_compatibility(src_conn, stanza: str, target_pgdata: str)
     print(f"[OK] pgBackRest stanza '{stanza}' verified (PG {backup_pg_version}, backup: {label}).")
 
 
+def validate_restore_target(target_lsn: str, pgdata: str):
+    """Performs safety checks before pgBackRest lays down a restore target."""
+    from utils import parse_lsn
+
+    parse_lsn(target_lsn)
+    if not pgdata or not os.path.isabs(pgdata):
+        raise RuntimeError("--target-pgdata must be an absolute PostgreSQL data directory.")
+    if os.path.exists(os.path.join(pgdata, "postmaster.pid")):
+        raise RuntimeError("PostgreSQL appears to be running on the restore target. Stop it first.")
+    if os.path.isdir(pgdata) and os.listdir(pgdata):
+        raise RuntimeError(
+            f"Restore target '{pgdata}' is not empty. Use pgBackRest --delta or an isolated data directory."
+        )
+
+
 def restore_command(stanza: str, target_lsn: str, pgdata: str, processes: int = 16) -> list:
     return [
         "pgbackrest",
@@ -101,8 +116,7 @@ def restore_with_pgbackrest(stanza: str, target_lsn: str, pgdata: str, processes
     This only lays down the data and recovery settings. You must then start PostgreSQL so it can
     replay WAL up to `target_lsn` and promote; the orchestrator does not do that for you.
     """
-    if os.path.exists(os.path.join(pgdata, "postmaster.pid")):
-        raise RuntimeError(f"PostgreSQL appears to be running on {pgdata} (postmaster.pid exists). Stop it first.")
+    validate_restore_target(target_lsn, pgdata)
     print(f"[INFO] Starting pgBackRest restore for stanza '{stanza}' to LSN {target_lsn}...")
     subprocess.run(restore_command(stanza, target_lsn, pgdata, processes), check=True)
     print("[OK] pgBackRest restore finished. Start PostgreSQL on the target to replay WAL and promote.")
